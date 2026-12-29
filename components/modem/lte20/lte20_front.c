@@ -53,6 +53,9 @@ int lte20_init(void)
 	/* A block each, the large ones first: they fit where a split heap has no 16 KB piece. */
 	const size_t size[] = {
 		2U * L20_NFFT * sizeof(int16_t), 2U * L20_NFFT * sizeof(int16_t), 2U * L20_NFFT * sizeof(int16_t),
+#if CONFIG_LTE_PHY_ANY_CELL
+		2U * L20_NFFT * sizeof(int16_t), /* fft[3]: a 6 PRB cell's fourth control symbol */
+#endif
 		L20_TRACE_BYTES, L20_PDCCH_BITS + L20_PDCCH_BITS / 8, sizeof(l20_resamp_groups) + sizeof(l20_resamp_step),
 		L20_NSC_MAX * sizeof(uint16_t),
 #if CONFIG_LTE_PHY_ANY_CELL
@@ -61,6 +64,7 @@ int lte20_init(void)
 	};
 	uint8_t *m[ARRAY_SIZE(size)];
 
+	_Static_assert(ARRAY_SIZE(size) >= L20_BUFS + 4, "lte20_init block indices");
 	for (unsigned i = 0; i < ARRAY_SIZE(size); i++) {
 		m[i] = l20_alloc(size[i]);
 		if (m[i] == NULL) {
@@ -69,14 +73,14 @@ int lte20_init(void)
 		}
 	}
 	for (int i = 0; i < L20_BUFS; i++) l20.fft[i] = (int16_t *)m[i];
-	l20.trace = m[3];
-	l20.soft = (int8_t *)m[4];
-	l20.scramble = m[4] + L20_PDCCH_BITS;
-	l20.rs_groups = memcpy(m[5], l20_resamp_groups, sizeof(l20_resamp_groups));
-	l20.rs_step = memcpy(m[5] + sizeof(l20_resamp_groups), l20_resamp_step, sizeof(l20_resamp_step));
-	l20.bin = (uint16_t *)m[6];
+	l20.trace = m[L20_BUFS];
+	l20.soft = (int8_t *)m[L20_BUFS + 1];
+	l20.scramble = m[L20_BUFS + 1] + L20_PDCCH_BITS;
+	l20.rs_groups = memcpy(m[L20_BUFS + 2], l20_resamp_groups, sizeof(l20_resamp_groups));
+	l20.rs_step = memcpy(m[L20_BUFS + 2] + sizeof(l20_resamp_groups), l20_resamp_step, sizeof(l20_resamp_step));
+	l20.bin = (uint16_t *)m[L20_BUFS + 3];
 #if CONFIG_LTE_PHY_ANY_CELL
-	cf *const h2 = (cf *)m[7];
+	cf *const h2 = (cf *)m[L20_BUFS + 4];
 
 	l20_cs_mem = (struct l20_control_state *)(h2 + 2 * L20_NCRS_MAX);
 	l20_cs = (struct l20_control_state){.h2 = h2, .h3 = h2 + L20_NCRS_MAX};

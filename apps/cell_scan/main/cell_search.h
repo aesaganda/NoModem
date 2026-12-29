@@ -35,6 +35,9 @@ float cs_cic_by(float f, int d);
 #define CS_PSS_REFS 3072	/* the references' spectra (p), as floats of memory */
 void pss_init(int16_t *p, float *w);
 void pss_refs(bool nr);	/* the references: LTE's (pss_init) or 5G NR's */
+/* Scratch for the PHY worker on the other core: 2*1024 int16 work then 1024 float lag maxima (8 KB, 16-byte
+ * aligned). NULL: pss_search_at runs all tasks on this core. Returns true if the worker took a job. */
+void pss_set_worker_work(int16_t *scratch);
 /* Raw receive words (I bits 19:10, Q 9:0) from sample phase: mean removed, CIC2 / 16; complex (re, im) pairs. */
 int cs_decimate_by(const uint32_t *words, int n, int d, int phase, float *out); /* CIC2 / d */
 #define cs_decimate(words, n, phase, out) cs_decimate_by(words, n, CS_DEC, phase, out)

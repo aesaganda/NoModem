@@ -86,6 +86,7 @@ int lte20_rx_sync(struct lte20_cell *cell)
 		if (esp_sdr_mib_decode(burst.words, (int)burst.count, start, &mib) != 1) continue;
 		cell->nprb = (uint8_t)mib.nprb;
 		/* Extended PHICH duration: lte20_control() reads the PHICH from symbol 0 only. */
+		l20_regs.ports = 2;
 		if (mib.nprb != LTE20_NPRB || mib.ports != 2 || mib.phich_ext ||
 		    lte_regs_make(LTE20_PCI, LTE20_NPRB, mib.phich_res, false, &l20_regs) != 0) {
 			ret = -ENOTSUP;

@@ -23,8 +23,11 @@ static inline int riv_to_rb(uint32_t riv, uint32_t n_rb, uint32_t *rb_start, uin
 }
 
 /* A cell's control-region REG tables, made on the chip (cell_regs.c, as srsRAN's srsran_regs_init; normal CP, FDD,
- * ports 0 or 2: 1 or 2 ports, 4: 4 ports). Entries: 12 * nprb * OFDM symbol + the REG's first RE. The caller gives phich (up to 25 groups at 100
- * PRB) and pdcch[3] (cap entries each, ~800 at 100 PRB CFI 3); nregs[c] is a multiple of 9 (CCEs). */
+ * ports 1 or 2 (ports 0/2: 1 or 2 ports, same REG layout; a 1-port cell maps symbol-quadruplets assuming CRS on
+ * ports 0 and 1, 36.211 6.2.4), 4: 4 ports). Entries: 12 * nprb * OFDM symbol + the REG's first RE. The caller gives phich (up to 25 groups at 100
+ * PRB, 50 with phich_m = 2) and pdcch[3] (cap entries each, ~800 at 100 PRB CFI 3); pdcch[0..2] are the tables for
+ * CFI 1, 2, 3: on cells of 10 PRB or less a CFI stands for CFI + 1 OFDM symbols (2, 3, 4), so pdcch[2] then holds the
+ * REGs of four symbols. nregs[c] is a multiple of 9 (CCEs). */
 struct lte_regs {
 	uint16_t pcfich[4];
 	uint16_t (*phich)[3];
@@ -40,7 +43,8 @@ int lte_regs_make(int pci, int nprb, int phich_res, bool phich_ext, struct lte_r
 int lte_regs_make_m(int pci, int nprb, int phich_res, bool phich_ext, int phich_m, struct lte_regs *out);
 
 /* The REG tables of a 50 PRB cell (normal CP, esp_sdr_dl_set_ports()), needed by every control channel decoder: MIB's PHICH
- * resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. */
+ * resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. With esp_sdr_dl_set_ports(1) the decoders
+ * (esp_sdr_pcfich, esp_sdr_si_from_capture, esp_sdr_rar_from_ra_capture, ...) use single-port MRC on port 0. */
 int esp_sdr_cell_regs_build(int pci, int phich_res, bool phich_ext);
 /* The cell's antenna ports (MIB): 1 or 2 (default), or 4 for the any-cell decoders. */
 void esp_sdr_dl_set_ports(int ports);

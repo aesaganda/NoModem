@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* lte20: the 20 MHz cell (100 PRB, two ports, normal CP, normal PHICH duration), captured at 40 MS/s (6 cycles a
- * sample). `start` is where the subframe's first CP begins, in capture samples. */
+/* lte20: the 20 MHz cell (100 PRB, two ports, normal CP, normal PHICH duration; any-cell builds: 6..100 PRB, 1, 2
+ * or 4 ports via lte20_cell_set()), captured at 40 MS/s (6 cycles a sample). `start` is where the subframe's
+ * first CP begins, in capture samples. */
 #ifndef LTE20_H_
 #define LTE20_H_
 
@@ -53,9 +54,32 @@ unsigned lte20_ul_mhz(unsigned band, unsigned dl_mhz);
 /* Subframe capture: lead + 14 symbols + a margin, across the three banks. */
 #define LTE20_SF_CAPTURE 41200U
 
-/* The cell to decode (any-cell builds, the scanner): PCI, antenna ports (2 or 4), the MIB's PHICH resource (0..3)
- * and duration, and its width: 75 (15 MHz) or 100 PRB, on the same 30.72 MS/s grid. Makes its REG tables. The
- * other builds make theirs in lte20_rx_sync(). 0, -EINVAL, -ENOTSUP, -ENOMEM. */
+/* RIV bits of DCI 0/1A localized resource allocation at nprb PRBs: ceil(log2(nprb (nprb + 1) / 2)). */
+static inline int lte20_riv_bits(int nprb)
+{
+	const unsigned long v = (unsigned long)nprb * (unsigned long)(nprb + 1) / 2UL;
+	int b = 0;
+
+	while ((1UL << b) < v) b++;
+	return b;
+}
+/* Payload bits of DCI format 1A at nprb (common search space, no carrier indicator: flag 1, localized flag 1,
+ * RIV, MCS 5, HARQ 3, NDI 1, RV 2, TPC 2 = 15 + RIV; TDD: 3 more for its 4-bit HARQ and 2-bit DAI), plus the
+ * one zero bit 36.212 5.3.3.1.2 appends for the ambiguous sizes {12,14,16,20,24,26,32,40,44,56}. */
+static inline int lte20_dci_1a_bits(int nprb, bool tdd)
+{
+	int n = 15 + lte20_riv_bits(nprb) + (tdd ? 3 : 0);
+
+	if (n == 12 || n == 14 || n == 16 || n == 20 || n == 24 || n == 26 || n == 32 || n == 40 || n == 44 ||
+	    n == 56)
+		n++;
+	return n;
+}
+
+/* The cell to decode (any-cell builds, the scanner): PCI, antenna ports (1, 2 or 4), the MIB's PHICH resource
+ * (0..3) and duration, and its width: 6, 15, 25, 50, 75 or 100 PRB (any 6..100), on the same 30.72 MS/s grid.
+ * Makes its REG tables (a 6 PRB cell's CFI 1, 2, 3 mean 2, 3, 4 control symbols). The other builds make theirs in
+ * lte20_rx_sync(). 0, -EINVAL, -ENOTSUP, -ENOMEM. */
 int lte20_cell_set(int pci, int ports, int phich_res, bool phich_ext, int nprb);
 /* After lte20_cell_set() (which makes the cell FDD): a TDD cell (normal CP) whose subframes to decode carry phich_m x
  * N_group PHICH groups (36.211 table 6.9-1's m_i: 0, 1 or 2 by the UL/DL configuration; subframe 5 is 2 in
@@ -90,7 +114,8 @@ struct lte20_ul_grant {
 };
 
 struct lte20_control {
-	uint8_t cfi;
+	uint8_t cfi;          /* the PCFICH's CFI value, 1..3 */
+	uint8_t nctrl;        /* OFDM symbols of the control region: cfi, or cfi + 1 for cells of 10 PRB or less */
 	bool dl_found, ul_found;
 	int8_t phich;         /* 1 ACK, 0 NACK, -1 not asked or not decodable */
 	bool order;           /* a PDCCH order (DCI 1A, RIV all ones) for rnti: random access; not a block (dl_found

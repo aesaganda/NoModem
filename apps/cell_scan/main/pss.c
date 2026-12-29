@@ -27,6 +27,15 @@ static int g_len;	/* samples of a reference, at g_fs */
 static float g_fs;
 static int g_dir;	/* +1 when fft1024_fwd puts e^{+j 2 pi 5 n / N} at bin 5 */
 
+/* The second core's work: 2*nfft int16 work then nfft float lag maxima (8 KB, set by scan_init when the PHY
+ * worker on core 0 is running). NULL: every task runs on this core. */
+static int16_t *g_work2;
+void pss_set_worker_work(int16_t *scratch) { g_work2 = scratch; }
+
+/* The PHY worker on the other core (lte_phy/phy_worker.c; host stand-ins in tower/enb/host/host_stubs.c). */
+extern bool sdr_phy_worker_submit_if_idle(void (*fn)(void *), void *arg);
+extern void sdr_phy_worker_join(void);
+
 void nr_mseq(int8_t x[127], int tap, unsigned init)
 {
 	for (int i = 0; i < 127; i++, init = init >> 1 | ((init >> tap ^ init) & 1U) << 6) x[i] = init & 1U ? -1 : 1;
@@ -155,6 +164,48 @@ static inline float inv_fast(float x)
 	return r;
 }
 
+struct pss_par {
+	const int16_t *x16;
+	const float *inv_e;
+	int lags, center, step, shifts, ns;
+	bool par;
+	float one[3];
+	float best[2][3 * (2 * nshift + 1)];
+	int at[2][3 * (2 * nshift + 1)];
+};
+
+/* One (root, offset) correlation task: reference spectrum rotated into work, product with X, inverse FFT, best
+ * lag. side 0: this core's work; side 1: the other core's scratch buffer. */
+static void pss_task_run(struct pss_par *q, int idx)
+{
+	const int side = q->par && (idx & 1) ? 1 : 0, r = idx / q->ns, s = idx % q->ns - q->shifts;
+	int16_t *work = side ? g_work2 : (int16_t *)g_w;
+	float *lagmax = side ? (float *)(g_work2 + 2 * nfft) : g_w + 5 * nfft;
+	const int16_t *p = g_p + 2 * nfft * r;
+	/* |IFFT(X conj(Q))| = |FFT(conj(X) Q)|, Q = P moved by the offset. */
+	const int from = -g_dir * (q->center + s * q->step) & (nfft - 1);
+	memcpy(work, p + 2 * from, 4 * (size_t)(nfft - from));
+	memcpy(work + 2 * (nfft - from), p, 4 * (size_t)from);
+	fft_product(work, q->x16, nfft / 4, 14);
+	fft1024_fwd_sc16(work);
+	const float scale = q->one[r] * q->one[r];
+	float b = 0;
+	int bl = 0;
+	for (int l = 0; l < q->lags; l++) {
+		const float v = (float)(work[2 * l] * work[2 * l] + work[2 * l + 1] * work[2 * l + 1]) * (scale * q->inv_e[l]);
+		if (v > lagmax[l]) lagmax[l] = v;
+		if (v > b) b = v, bl = l;
+	}
+	q->best[side][idx] = b;
+	q->at[side][idx] = bl;
+}
+
+static void pss_worker_tasks(void *arg)
+{
+	struct pss_par *q = arg;
+	for (int idx = 1; idx < 3 * q->ns; idx += 2) pss_task_run(q, idx);
+}
+
 void pss_search_at(const float *x, int n, int center, int step, int shifts, struct pss_hit *hit)
 {
 	memset(hit, 0, sizeof(*hit));
@@ -166,7 +217,7 @@ void pss_search_at(const float *x, int n, int center, int step, int shifts, stru
 	memset(xc, 0, sizeof(float) * 2 * nfft);
 	memcpy(xc, x, sizeof(float) * 2 * n);
 	fft1024_fwd(xc);
-	int16_t *work = (int16_t *)g_w, *x16 = (int16_t *)xc;
+	int16_t *x16 = (int16_t *)xc;
 	const float up = fit(x16, xc);
 	/* 1 / window energy per lag. */
 	float energy = 0, quiet = 1e-9f;	/* below it the running sum is rounding only (silence after a strong part) */
@@ -179,28 +230,29 @@ void pss_search_at(const float *x, int n, int center, int step, int shifts, stru
 		energy -= x[2 * l] * x[2 * l] + x[2 * l + 1] * x[2 * l + 1];
 	}
 	memset(lagmax, 0, sizeof(float) * lags);
+	struct pss_par q = {.x16 = x16, .inv_e = inv_e, .lags = lags, .center = center, .step = step, .shifts = shifts,
+			    .ns = 2 * shifts + 1, .par = false};
+	for (int r = 0; r < 3; r++) q.one[r] = 16384.0f / (up * g_up[r]); /* a step of work: the product is >> 14, the transform / 1024 as the inverse one */
+	/* Half the (root, offset) tasks go to the PHY worker on the other core when its scratch buffer is set and
+	 * it is idle; this core does the other half meanwhile. */
+	if (g_work2) {
+		memset(g_work2, 0, sizeof(int16_t) * 2 * nfft);
+		memset((float *)(g_work2 + 2 * nfft), 0, sizeof(float) * nfft);
+		q.par = sdr_phy_worker_submit_if_idle(pss_worker_tasks, &q);
+	}
+	for (int idx = 0; idx < 3 * q.ns; idx += q.par ? 2 : 1) pss_task_run(&q, idx);
+	if (q.par) {
+		sdr_phy_worker_join();
+		const float *l2 = (const float *)(g_work2 + 2 * nfft);
+		for (int l = 0; l < lags; l++)
+			if (l2[l] > lagmax[l]) lagmax[l] = l2[l];
+	}
 	float best[3][2 * nshift + 1] = {{0}};
 	int at[3][2 * nshift + 1] = {{0}};
-	for (int r = 0; r < 3; r++) {
-		const int16_t *p = g_p + 2 * nfft * r;
-		const float one = 16384.0f / (up * g_up[r]);	/* a step of work: the product is >> 14, the transform / 1024 as the inverse one */
-		for (int s = -shifts; s <= shifts; s++) {
-			/* |IFFT(X conj(Q))| = |FFT(conj(X) Q)|, Q = P moved by the offset. */
-			const int from = -g_dir * (center + s * step) & (nfft - 1);
-			memcpy(work, p + 2 * from, 4 * (size_t)(nfft - from));
-			memcpy(work + 2 * (nfft - from), p, 4 * (size_t)from);
-			fft_product(work, x16, nfft / 4, 14);
-			fft1024_fwd_sc16(work);
-			float b = 0;
-			int bl = 0;
-			for (int l = 0; l < lags; l++) {
-				const float v = (float)(work[2 * l] * work[2 * l] + work[2 * l + 1] * work[2 * l + 1]) * (one * one * inv_e[l]);
-				if (v > lagmax[l]) lagmax[l] = v;
-				if (v > b) b = v, bl = l;
-			}
-			best[r][s + nshift] = b;
-			at[r][s + nshift] = bl;
-		}
+	for (int idx = 0; idx < 3 * q.ns; idx++) {
+		const int side = q.par && (idx & 1) ? 1 : 0, r = idx / q.ns, s = idx % q.ns;
+		best[r][s + nshift - shifts] = q.best[side][idx];
+		at[r][s + nshift - shifts] = q.at[side][idx];
 	}
 	double floor_sum = 0;
 	for (int l = 0; l < lags; l++) floor_sum += lagmax[l];

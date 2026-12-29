@@ -17,6 +17,7 @@
 #include "lte_phy_internal.h"
 #include "bands.h"
 #include "scan.h"
+#include "scan_report.h"
 #include "sdr_os.h"
 
 #define SCAN_CORE 1
@@ -175,10 +176,38 @@ static bool needs_radio(const char *c)
 	       !strcmp(c, "diag") || !strcmp(c, "gain");
 }
 
+static void console_out(void *ctx, const char *s)
+{
+	(void)ctx;
+	P("%s", s);
+}
+
 static bool run(char **w, int n)
 {
 	if (g_start_rc != 0 && needs_radio(w[0])) { /* a failed start leaves the buffers NULL: say so, don't crash */
 		P("%s: not available, the start failed (%d); see the lines printed after reset\n", w[0], g_start_rc);
+		return true;
+	}
+	/* Report formats of the last scan: `scan json` (prefixed JSON lines as printed), `scan jsonl` (pure JSONL),
+	 * `scan csv`, `scan summary` (counts, crystal). None needs the radio. */
+	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "json")) {
+		if (g_n < 0) P("scan json: no scan yet\n");
+		else scan_report_json_lines(g_cells, g_n, true, console_out, NULL);
+		return true;
+	}
+	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "jsonl")) {
+		if (g_n < 0) P("scan jsonl: no scan yet\n");
+		else scan_report_json_lines(g_cells, g_n, false, console_out, NULL);
+		return true;
+	}
+	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "csv")) {
+		P("%s", scan_report_csv_header());
+		if (g_n > 0) scan_report_csv_rows(g_cells, g_n, console_out, NULL);
+		return true;
+	}
+	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "summary")) {
+		const struct scan_summary s = {.cells = g_n, .has_xtal = true, .xtal_ppb = esp_sdr_get_freq_corr_ppb()};
+		scan_report_summary(&s, false, console_out, NULL);
 		return true;
 	}
 	if (!strcmp(w[0], "scan") && n <= 3) cmd_scan(w, n);

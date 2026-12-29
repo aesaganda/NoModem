@@ -56,9 +56,11 @@ int esp_sdr_dl_get_pci(void) { return g_pci; }
  * SFBC-FSTD and ports 2/3's channels come from symbol 1's CRS (g_h2, g_h3). The sign-in builds stay 2-port. */
 #if CONFIG_LTE_PHY_ANY_CELL
 #define FOUR_PORTS (cell_ports == 4)
+#define ONE_PORT (cell_ports == 1)
 static cplxf g_h2[NCRS], g_h3[NCRS];
 #else
 #define FOUR_PORTS 0
+#define ONE_PORT 0
 static cplxf g_h2[1], g_h3[1];
 #endif
 
@@ -205,6 +207,15 @@ static bool pdsch_has_crs(int symbol)
 	return symbol == 0 || symbol == 4 || symbol == 7 || symbol == 11 || (FOUR_PORTS && (symbol == 1 || symbol == 8));
 }
 
+/* A data RE of the PDSCH? Ports 0/1 (and 2/3, on the same comb) use k mod 3 == PCI mod 3; a 1-port cell has
+ * only port 0's CRS: k mod 6 == (PCI mod 6), or +3 in symbol 4/11 where the comb swaps (36.211 6.10.1). */
+static inline bool pdsch_crs_re(int symbol, int k)
+{
+	if (!pdsch_has_crs(symbol)) return false;
+	if (ONE_PORT) return k % 6 == (PCI % 6 + (symbol == 4 || symbol == 11 ? 3 : 0)) % 6;
+	return k % 3 == PCI % 3;
+}
+
 static bool pdsch_has_central_signals(int subframe, int symbol)
 {
 	/* FDD, normal CP: SSS/PSS at symbols 5 and 6, PBCH at 7–10 of SF0. */
@@ -220,7 +231,8 @@ static int pdsch_qpsk_bits(int subframe, int cfi, int rb_start, int nprb)
 	int elements = 0;
 	for (int l = cfi; l < NSYM; l++) {
 		int mapped_prbs = nprb - (pdsch_has_central_signals(subframe, l) ? center_prbs : 0);
-		elements += mapped_prbs * (pdsch_has_crs(l) ? 8 : 12);
+		/* 2/4 ports: 4 CRS REs per PRB in a CRS symbol; 1 port: 2. */
+		elements += mapped_prbs * (pdsch_has_crs(l) ? (ONE_PORT ? 10 : 8) : 12);
 	}
 	return 2 * elements;
 }
@@ -312,7 +324,6 @@ static int pdsch_decode(const uint32_t* words, int n, int start, int subframe, i
 	for (int l=cfi; l<14; l++){
 		/* Uncaptured observations keep their zero LLRs. */
 		if ((start + offset[l]) * RS_DOWN >= n * RS_UP) break;
-		bool is_crs = pdsch_has_crs(l);
 		bool central = pdsch_has_central_signals(subframe, l);
 		int cached_index = control ? l - control->first_cached_symbol : -1;
 		const cplxf *grid = cached_index >= 0 && cached_index < 2 ?
@@ -329,10 +340,17 @@ static int pdsch_decode(const uint32_t* words, int n, int start, int subframe, i
 		for (int sc=0; sc<nsc; sc++){
 			int kabs = sc0 + sc;
 			if (central && kabs >= 22 * 12 && kabs < 28 * 12) continue;
-			if (is_crs && (kabs % 3) == (PCI % 3)) continue;
+			if (pdsch_crs_re(l, kabs)) continue;
 			float bits[4];
 			int nbits = 2;
-			if (control) {
+			if (control && ONE_PORT) {
+				/* Single antenna port: each RE carries its own QPSK symbol; MRC on port 0. */
+				cplxf h = crs_interp(control->h0, PCI % 6, kabs);
+				float pw = crealf(h) * crealf(h) + cimagf(h) * cimagf(h);
+				cplxf x = pw > 1e-9f ? conjf(h) * grid_at(grid, kabs) / pw : 0;
+				bits[0] = crealf(x);
+				bits[1] = cimagf(x);
+			} else if (control) {
 				if (first < 0) {
 					first = kabs;
 					continue;
@@ -916,15 +934,27 @@ static int pcfich_from_grid(struct grid_ref td, const cplxf *hp0, const cplxf *h
 		}
 	}
 	if (m != 16) return -20;
-	/* SFBC decode pairs: r0 = h0 d0 - h1 conj(d1), r1 = h0 d1 + h1 conj(d0) (scaled 1/sqrt2) */
+	/* SFBC decode pairs: r0 = h0 d0 - h1 conj(d1), r1 = h0 d1 + h1 conj(d0) (scaled 1/sqrt2). One port: each
+	 * RE carries its own QPSK symbol, equalized on port 0. */
 	float soft[32];
-	for (int p = 0; p < 8; p++) {
-		const int a = ks[2 * p], b = ks[2 * p + 1];
-		if (FOUR_PORTS)
-			sfbc_fstd(grid_ref_at(td, a), grid_ref_at(td, b), hp0, hp1, a, b, p & 1, soft + 4 * p, true);
-		else
-			sfbc_pair_samples(grid_ref_at(td, a), grid_ref_at(td, b), hp0, hp1, a, b,
-					  soft + 4 * p, true);
+	if (ONE_PORT) {
+		for (int i = 0; i < 16; i++) {
+			const int k = ks[i];
+			cplxf h = crs_interp(hp0, off0, k);
+			float pw = crealf(h) * crealf(h) + cimagf(h) * cimagf(h);
+			cplxf x = pw > 1e-9f ? conjf(h) * grid_ref_at(td, k) / pw : 0;
+			soft[2 * i] = crealf(x);
+			soft[2 * i + 1] = cimagf(x);
+		}
+	} else {
+		for (int p = 0; p < 8; p++) {
+			const int a = ks[2 * p], b = ks[2 * p + 1];
+			if (FOUR_PORTS)
+				sfbc_fstd(grid_ref_at(td, a), grid_ref_at(td, b), hp0, hp1, a, b, p & 1, soft + 4 * p, true);
+			else
+				sfbc_pair_samples(grid_ref_at(td, a), grid_ref_at(td, b), hp0, hp1, a, b,
+						  soft + 4 * p, true);
+		}
 	}
 	/* descramble: c_init = (ns/2 + 1)(2 PCI + 1) 2^9 + PCI */
 	srsran_sequence_state_t st;
@@ -1175,6 +1205,20 @@ static inline void crs_interp_reg(const cplxf *h, int off, const int k[4], cplxf
 static inline void pdcch_reg_soft(const cplxf r[4], const int k[4], const cplxf *h0,
 				  const cplxf *h1, float soft[8], bool normalize)
 {
+	if (ONE_PORT) {
+		cplxf g0[4];
+		crs_interp_reg(h0, PCI % 6, k, g0);
+		for (int m = 0; m < 4; m++) {
+			cplxf x = conjf(g0[m]) * r[m];
+			if (normalize) {
+				const float pw = crealf(g0[m]) * crealf(g0[m]) + cimagf(g0[m]) * cimagf(g0[m]);
+				x = pw > 1e-9f ? x / pw : 0;
+			}
+			soft[2 * m] = crealf(x);
+			soft[2 * m + 1] = cimagf(x);
+		}
+		return;
+	}
 	if (FOUR_PORTS) {
 		sfbc_fstd(r[0], r[1], h0, h1, k[0], k[1], false, soft, normalize);
 		sfbc_fstd(r[2], r[3], h0, h1, k[2], k[3], true, soft + 4, normalize);

@@ -2,6 +2,7 @@
 /* The 5G NR scan: every SSB frequency of a band (38.101-1 table 5.4.3.3-1), 8 raster groups of 1.2 MHz per tuning. 22
  * captures shifted through the SSB's 20 ms look for the PSS; each hit is captured whole and decoded (nr.c). Receive only. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,6 +12,8 @@
 #include <esp_sdr/esp_sdr_rx.h>
 
 #include "scan.h"
+#include "nr_sib1_rx.h"
+#include "plmn_names.h"
 #include "sdr_os.h"
 
 #define P sdr_console_printf
@@ -36,6 +39,7 @@ struct hit {
 };
 enum { found_max = 20 };	/* the heap has no room for more: the decoders' 27 KB must stay in one piece */
 static struct nr_found g_found[found_max];
+static struct nr_sib1_result g_sib1[found_max];
 static int g_n;
 
 static int32_t gscn_khz(int g)
@@ -87,6 +91,35 @@ static int search(const struct esp_sdr_rx_burst *b, uint64_t t0, int32_t lo, con
 	return nhits;
 }
 
+/* 16 MS/s folds everything 16, 32 or 48 MHz from the LO onto the SSB. At 40 MS/s those images sit at -24/-8/+8 MHz and
+ * the decimation by 15 (to NR's 2.666 MS/s) nulls them; the real cell stays. One short 40 MS/s capture on the PSS. */
+static bool nr_real_cell(const struct nr_found *f)
+{
+	static bool warned;
+	for (int try = 0; try < 2; try++) {
+		const uint32_t period_ms = try ? 40 : 20;	/* SSB periods 5/10/20 ms, or 40 ms */
+		struct esp_sdr_rx_burst b;
+		uint64_t t0;
+		const int rc = scan_capture(ESP_SDR_RATE_40MSPS, f->t_pss - 150U * cyc_ms / 1000U, period_ms, f->ppb, &b, &t0);
+		float m = 0;
+		if (rc == 0) {
+			const int n = cs_decimate_by(b.words, (int)b.count, 15, 0, scan_work[0]);
+			if (n > 0) m = cs_pss_peak(scan_work[0], n, f->c.pci % 3, f->c.cfo_hz);
+		}
+		if (scan_diag)
+			P("diag   NR PCI %d at 40 MS/s (%lu ms period): capture %d, pss %.3f\n", f->c.pci, (unsigned long)period_ms, rc, m);
+		if (m >= 0.25f) return true;
+		if (rc != 0) {
+			if (!warned) {
+				warned = true;
+				P("nr: no 40 MS/s capture (%d): images 16-48 MHz away are not removed\n", rc);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
 /* The whole block of a hit, up to 4 periods: into g_found unless known. */
 static void decode(const struct hit *h, int band, int u)
 {
@@ -116,9 +149,43 @@ static void decode(const struct hit *h, int band, int u)
 		return;
 	}
 	if (g_n == found_max) return;
+	/* The 40 MS/s check's reference is the 15 kHz PSS (NR_FS, decimated by 15 from 40 MS/s); keep 30 kHz cells as found. */
+	if (u == 1 && !nr_real_cell(&f)) {
+		if (scan_diag) P("diag   NR PCI %d is a 16/32/48 MHz image\n", f.c.pci);
+		return;
+	}
 	g_found[g_n++] = f;
 	P("nr: cell at %ld.%02ld MHz PCI %d%s\n", (long)(f.khz / 1000), (long)(f.khz % 1000 / 10), f.c.pci,
 	  f.c.mib ? "" : " (no MIB)");
+}
+
+static void plmns_text(const struct nr_sib1 *s, char *out, size_t size)
+{
+	size_t at = 0;
+	out[0] = 0;
+	for (int i = 0; i < s->nplmn && at + 16 < size; i++)
+		at += (size_t)snprintf(out + at, size - at, "%s%03d/%0*d", i ? " " : "", s->plmns[i].mcc, s->plmns[i].mnc_digits,
+				       s->plmns[i].mnc);
+}
+
+static const char *sib1_operator(const struct nr_sib1 *s)
+{
+	for (int i = 0; i < s->nplmn; i++) {
+		const char *name = plmn_operator_name(s->plmns[i].mcc, s->plmns[i].mnc, s->plmns[i].mnc_digits);
+		if (name) return name;
+	}
+	return NULL;
+}
+
+static const char *sib1_state_name(enum nr_sib1_state s)
+{
+	switch (s) {
+	case NR_SIB1_OK: return "ok";
+	case NR_SIB1_UNSUPPORTED: return "unsupported";
+	case NR_SIB1_NOMEM: return "no_memory";
+	case NR_SIB1_FAILED: return "not_read";
+	default: return "not_tried";
+	}
 }
 
 static void print(void)
@@ -127,15 +194,59 @@ static void print(void)
 	for (int i = 0; i < g_n; i++) {
 		const struct nr_found *f = &g_found[i];
 		const struct nr_cell *c = &f->c;
+		const struct nr_sib1_result *r = &g_sib1[i];
 		P("%7ld.%03ld  %4d %4d  %3d  %4d  %21.1f  %8.1f  %11.0f  ", (long)(f->khz / 1000), (long)(f->khz % 1000),
 		  f->band, c->pci, 15 * f->u, c->mib ? c->ssb : -1, c->signal_db, c->snr_db, c->cfo_hz);
-		if (c->mib) P("SFN %d, SIB1 %s, k_SSB %d, CORESET0 %d, SS0 %d%s", c->sfn, c->kssb > 23 ? "none" :
-			      c->scs == 30 ? "30 kHz" : "15 kHz", c->kssb, c->coreset0, c->ss0, c->barred ? ", barred" : "");
-		else P("none (weak?)");
+		if (c->mib) {
+			P("SFN %d, SIB1 %s, k_SSB %d, CORESET0 %d, SS0 %d%s", c->sfn, c->kssb > 23 ? "none" :
+			  c->scs == 30 ? "30 kHz" : "15 kHz", c->kssb, c->coreset0, c->ss0, c->barred ? ", barred" : "");
+			if (r->state == NR_SIB1_OK) {
+				char p[128];
+				plmns_text(&r->sib, p, sizeof(p));
+				P(", PLMN %s, TAC %u, NCI %llu", p, (unsigned)r->sib.tac, (unsigned long long)r->sib.nci);
+				const char *op = sib1_operator(&r->sib);
+				if (op) P(", operator %s", op);
+				if (r->sib.reserved_other) P(", reserved for other use");
+				if (r->sib.reserved) P(", reserved for operator");
+			} else if (r->state == NR_SIB1_UNSUPPORTED) P(", SIB1: not supported here");
+			else if (r->state == NR_SIB1_NOMEM) P(", SIB1: no memory");
+			else if (r->state == NR_SIB1_FAILED) P(", SIB1: not read");
+		} else {
+			P("none (weak?)");
+		}
 		for (int j = 0; j < g_n; j++)	/* the capture at 16 MS/s folds a strong cell 48 MHz away onto a raster point */
 			if (labs(g_found[j].khz - f->khz) == 48000 && g_found[j].c.pci == c->pci && g_found[j].c.signal_db > c->signal_db)
 				P("; a copy of %ld MHz?", (long)(g_found[j].khz / 1000));
 		P("\n");
+	}
+	for (int i = 0; i < g_n; i++) {	/* one JSON line per NR cell */
+		const struct nr_found *f = &g_found[i];
+		const struct nr_cell *c = &f->c;
+		const struct nr_sib1_result *r = &g_sib1[i];
+		P("JSON {\"type\":\"nr\",\"mhz\":%ld.%03ld,\"band\":%d,\"u\":%d,\"scs_khz\":%d,\"pci\":%d,\"mib\":%s",
+		  (long)(f->khz / 1000), (long)(f->khz % 1000), f->band, f->u, 15 * f->u, c->pci,
+		  c->mib ? "true" : "false");
+		if (c->mib)
+			P(",\"ssb\":%d,\"sfn\":%d,\"half\":%d,\"kssb\":%d,\"sib1_present\":%s,\"sib1_scs\":%d,\"dmrs\":%d,"
+			  "\"coreset0\":%d,\"ss0\":%d,\"barred\":%s", c->ssb, c->sfn, c->half, c->kssb,
+			  c->kssb <= 23 ? "true" : "false", c->scs, c->dmrs, c->coreset0, c->ss0,
+			  c->barred ? "true" : "false");
+		if (c->mib && r->state != NR_SIB1_NOT_TRIED)
+			P(",\"sib1_state\":\"%s\"", sib1_state_name(r->state));
+		if (r->state == NR_SIB1_OK) {
+			char p[160] = "";
+			size_t at = 0;
+			for (int j = 0; j < r->sib.nplmn; j++)
+				at += (size_t)snprintf(p + at, sizeof(p) - at, "%s\"%03d-%0*d\"", j ? "," : "", r->sib.plmns[j].mcc,
+						       r->sib.plmns[j].mnc_digits, r->sib.plmns[j].mnc);
+			P(",\"sib1_bytes\":%d,\"plmn\":[%s],\"tac\":%u,\"nci\":%llu,\"operator_reserved\":%s,\"reserved_other\":%s",
+			  r->bytes, p, (unsigned)r->sib.tac, (unsigned long long)r->sib.nci, r->sib.reserved ? "true" : "false",
+			  r->sib.reserved_other ? "true" : "false");
+			const char *op = sib1_operator(&r->sib);
+			if (op) P(",\"operator\":\"%s\"", op);
+		}
+		P(",\"sss\":%.3f,\"signal_db\":%.1f,\"snr_db\":%.1f,\"offset_hz\":%.0f,\"xtal_ppb\":%ld,\"hz\":%.1f}\n",
+		  c->sss, c->signal_db, c->snr_db, c->cfo_hz, (long)f->ppb, f->hz);
 	}
 }
 
@@ -145,6 +256,11 @@ const struct nr_found *nr_scan_found(int *n)
 	return g_found;
 }
 
+const struct nr_sib1_result *nr_scan_sib1(int i)
+{
+	return i >= 0 && i < g_n ? &g_sib1[i] : NULL;
+}
+
 void nr_scan(int band, int32_t khz, bool xtal_known)
 {
 	const int64_t start = esp_timer_get_time();
@@ -152,6 +268,7 @@ void nr_scan(int band, int32_t khz, bool xtal_known)
 	int points = 0, done = 0;
 	bool stopped = false, band_known = false;
 	g_n = 0;
+	memset(g_sib1, 0, sizeof(g_sib1));
 	if (!xtal_known) P("nr: the crystal is not measured yet: 10 x slower than after a `scan` that finds an LTE cell\n");
 	if (band) {
 		for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) band_known |= bands[i].band == band;
@@ -199,6 +316,16 @@ void nr_scan(int band, int32_t khz, bool xtal_known)
 			}
 			for (int k = 0; k < nhits && !stopped; k++) decode(&hits[k], bands[i].band, u);
 		}
+	}
+	/* SIB1 for the cells whose MIB fits the receive-only 48 PRB x 1 symbol, 15 kHz reader. */
+	for (int i = 0; i < g_n && !stopped; i++) {
+		if (!g_found[i].c.mib) continue;
+		if (sdr_console_getc() >= 0) {
+			P("nr: stopped (key pressed)\n");
+			stopped = true;
+			break;
+		}
+		(void)nr_sib1_read(&g_found[i], &g_sib1[i]);
 	}
 	print();
 	P("nr: %d points, %d cells, %.0f s\n", points, g_n, (double)(esp_timer_get_time() - start) / 1e6);

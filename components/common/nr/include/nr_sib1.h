@@ -8,11 +8,19 @@
 
 struct nr_bwp { int prb, prbs, scs; };		/* first block and width in the carrier's grid; scs: 0 = 15 kHz */
 struct nr_time { uint8_t k, type_b, symbol, symbols; };	/* K0 or K2 */
+#define NR_SIB1_PLMNS 12
+struct nr_plmn_id { int mcc, mnc, mnc_digits; };
 struct nr_sib1 {
 	int mcc, mnc, mnc_digits;		/* the first network */
 	uint32_t tac;
 	int networks;				/* how many it lists */
 	bool reserved;				/* for the operator's own use (the first) */
+	/* Everything broadcast in cellAccessRelatedInfo, also for cells a phone would not camp on. */
+	struct nr_plmn_id plmns[NR_SIB1_PLMNS];
+	int nplmn;				/* number of entries filled in plmns[] */
+	uint64_t nci;				/* PLMN-IdentityInfo.cellIdentity (36 bits) */
+	bool nci_valid;
+	bool reserved_other;			/* cellReservedForOtherUse */
 	int point_a, carrier, carrier_prbs;	/* down: point A in blocks below the SSB's block; the carrier's offset, width */
 	struct nr_bwp down, up;
 	struct nr_time pdsch[16], pusch[16];
@@ -27,4 +35,7 @@ struct nr_sib1 {
 };
 /* 0, or -1: not a SIB1, or a part that is not read is in the way. In nr_l3 (nr_rrc.c). */
 int nr_sib1_parse(const uint8_t *data, size_t bytes, struct nr_sib1 *s);
+/* The same walk, for a scanner: what a phone cannot use (bad OR fields) does not fail it, and servingCellConfigCommon is optional.
+ * 0: the message walked to its end; -1: not a SIB1 or cut. */
+int nr_sib1_parse_lenient(const uint8_t *data, size_t bytes, struct nr_sib1 *s);
 #endif

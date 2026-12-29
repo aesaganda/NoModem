@@ -8,12 +8,12 @@ antenna and a PC are enough.
 | Item | Notes | |
 |---|---|---|
 | SIB1 details for 20 MHz cells | Done with lte20's decoders; their work memory goes to PSRAM (boards without PSRAM: not enough internal RAM yet) | |
-| SIB1 details for 5 MHz cells (and 3 / 1.4 MHz) | 15 MHz done (lte20 at 75 PRB); today `details: 10, 15 and 20 MHz cells only for now`; the any-cell tables already cover 6-100 PRB | good first issue |
-| SIB1 for 1-port cells | 2- and 4-port cells (SFBC-FSTD) done; 1-port cells show `details: 2- and 4-port cells only for now` | good first issue |
+| SIB1 details for 5 MHz cells (and 3 / 1.4 MHz) | Done: lte20 decodes 6, 15, 25, 50, 75 and 100 PRB cells (host-tested end to end on synthetic cells; device-tested on 10/15/20 MHz) | |
+| SIB1 for 1-port cells | Done: explicit single-port MRC path in both the 10 MHz decoder and lte20 (host-tested on synthetic 1-port cells; not yet seen on air) | |
 | Weak cells: MIB over several frames | Done in the scanner: up to 4 frames of the 40 ms PBCH TTI are combined as soft symbols (+3..6 dB; on the host at -12 dB 8/8 four-frame groups decode, where 1/8 single-frame groups did) | |
-| TDD cells | MIB of TDD cells (normal CP) done, SIB1 of 15 and 20 MHz ones too, with the UL/DL configuration. 10 MHz TDD cells: no SIB1 yet (the 50 PRB decoder knows FDD's DCI 1A size only). Extended CP: not supported | |
+| TDD cells | MIB of TDD cells (normal CP) done, SIB1 of all widths (6-100 PRB, 1/2/4 ports) through lte20, with the UL/DL configuration. Extended CP: not supported | |
 | Extended cyclic prefix | Rare; detection is weak today and there are no details | |
-| 5G NR: SIB1 and the operator name | `nr` finds 5G cells and reads the MIB today (new, little tested). The 5G phone (`apps/nr_phone`) reads SIB1 already; the scanner does not use that code yet | |
+| 5G NR: SIB1 and the operator name | Done for 15 kHz SSB + CORESET0 48 PRB x 1 symbol (kssb <= 23) cells: the scanner reads SIB1 receive-only, prints PLMN/TAC/NCI and a built-in operator lookup (JSON too). Other CORESET0/30 kHz cells: not yet | |
 | More bands | Only what the S3 radio tunes to (1840-2690 MHz in parts); a board that reaches more, or a report of what yours reaches | good first issue (board report) |
 | Faster full scan | About 3000 points; the search per point could skip quiet points earlier | |
 | Re-measure the crystal while signed in | The connecting firmwares start from the stored value but do not store what they learn | |

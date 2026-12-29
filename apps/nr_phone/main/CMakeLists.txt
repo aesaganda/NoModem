@@ -9,7 +9,7 @@ set(uicc ${repo}/third_party/onomondo-uicc)
 set(sim ${repo}/components/modem/lte_ue/s3_softsim.c ${uicc}/utils/ss_profile.c ${uicc}/src/softsim/milenage/milenage.c ${uicc}/src/softsim/milenage/milenage_usim.c)
 # The SSB search is the scanner's.
 set(search ../../cell_scan/main)
-idf_component_register(SRCS "app_main.c" "../../lab_shell.c" ${search}/scan.c ${search}/sib1.c ${search}/pss.c ${search}/sss.c ${search}/nr.c ${search}/nr_scan.c ${search}/synth.c ${sim} ${bench}
+idf_component_register(SRCS "app_main.c" "../../lab_shell.c" ${search}/scan.c ${search}/sib1.c ${search}/pss.c ${search}/sss.c ${search}/nr.c ${search}/nr_scan.c ${search}/nr_sib1_rx.c ${search}/plmn_names.c ${search}/scan_sched.c ${search}/scan_report.c ${search}/sss_table.c ${search}/synth.c ${sim} ${bench}
                        INCLUDE_DIRS "." "../.." "${search}"
                        REQUIRES nr nr_l3 nr_ue amr lte20 lte_sec esp_sdr sdr_os lte_phy board_xtal esp_timer)
 target_include_directories(${COMPONENT_LIB} PRIVATE ${repo}/components/common/lte_phy ${uicc}/include ${uicc}/src/softsim)

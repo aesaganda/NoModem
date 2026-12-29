@@ -96,7 +96,7 @@ static bool field(struct walk *w, const uint16_t **d, bool present)
 	const unsigned word = *(*d)++, type = word & type_bits, tag = word & tagged && type != end ? *(*d)++ : 0;
 	if (!present) return true;
 	if (type == end || w->in.truncated) return false;
-	if (type >= described) return describe(w, nr_asn + type - described, tag);
+	if (type >= described) return describe(w, nr_asn + (type - described), tag);
 	unsigned v = 0;
 	for (unsigned n = type; n;) {
 		const unsigned k = n > 32 ? (n - 1) % 32 + 1 : n;
@@ -175,7 +175,7 @@ bool nr_rrc_paged(const uint8_t *msg, size_t size, uint64_t tmsi)
 	struct nr_rrc r = {.identity = tmsi};
 	struct walk w = {.in = {.bytes = msg, .bits = 8 * size}, .r = &r, .hit = paging_hit};
 	if (!size || size > 8000 || rrc_read(&w.in, 2)) return false;
-	(void)describe(&w, nr_asn + NR_ASN_PAGING - described, 0);
+	(void)describe(&w, nr_asn + (NR_ASN_PAGING - described), 0);
 	return r.by_tmsi && !w.in.truncated;
 }
 
@@ -214,11 +214,11 @@ int nr_rrc_read(unsigned channel, const uint8_t *msg, size_t size, struct nr_rrc
 		r->release = (uint8_t)(0x40U | rrc_read(&ahead, 6));
 		if (r->release & 0x20 && rrc_read(&ahead, 2) == 1) r->release |= 0x80;
 	}
-	(void)describe(&w, nr_asn + root - described, 0);
+	(void)describe(&w, nr_asn + (root - described), 0);
 	if (!in->truncated && r->group_size) {
 		in->bits = r->group_bit + 8U * r->group_size;
 		in->pos = r->group_bit;
-		(void)describe(&w, nr_asn + NR_ASN_CELL_GROUP - described, 0);
+		(void)describe(&w, nr_asn + (NR_ASN_CELL_GROUP - described), 0);
 	}
 	return in->truncated ? -EBADMSG : 0;
 }
@@ -240,6 +240,7 @@ struct sib1_walk {
 	unsigned nets, spaces, coreset;	/* a bit for each space: not on CORESET 0 */
 	uint8_t space[4];
 	bool ours, bad;
+	int plmn;			/* the entry of s->plmns[] being filled, -1: list full */
 };
 
 /* 38.214 5.1.2.1: first symbol and length in one number */
@@ -424,7 +425,7 @@ int nr_rrc_ded(const uint8_t *msg, const struct nr_rrc *r, struct nr_ded *d)
 	struct dedicated x = {.d = d};
 	struct walk w = {.in = {.bytes = msg, .bits = r->group_bit + 8U * r->group_size, .pos = r->group_bit}, .ded = &x, .hit = ded_hit};
 	to_others(&x);
-	if (r->group_size) (void)describe(&w, nr_asn + NR_ASN_CELL_GROUP - described, 0);
+	if (r->group_size) (void)describe(&w, nr_asn + (NR_ASN_CELL_GROUP - described), 0);
 	return w.in.truncated ? -EBADMSG : 0;
 }
 
@@ -435,14 +436,36 @@ static void sib1_hit(struct walk *w, unsigned tag, unsigned v)
 	struct sib1_walk *x = w->sib1;
 	struct nr_sib1 *s = x->s;
 	const bool first = x->nets == 1 && s->networks == 1;	/* the first network is ours */
+	struct nr_plmn_id *pl = x->plmn >= 0 && x->plmn < s->nplmn ? &s->plmns[x->plmn] : NULL;
 	switch (tag) {
 	case NR_T_SIB_NET: x->nets++; break;
-	case NR_T_SIB_PLMN: if (!s->networks++) s->mcc = -1; break;
-	case NR_T_SIB_MCC: if (first) s->mcc = 10 * (s->mcc < 0 ? 0 : s->mcc) + (int)v; break;
-	case NR_T_SIB_MNC: if (first) s->mnc_digits = (int)v; break;
-	case NR_T_SIB_DIGIT: if (first) s->mnc = 10 * s->mnc + (int)v; break;
+	case NR_T_SIB_PLMN:
+		if (!s->networks++) s->mcc = -1;
+		if (s->nplmn < NR_SIB1_PLMNS) {
+			x->plmn = s->nplmn++;
+			s->plmns[x->plmn] = (struct nr_plmn_id){.mcc = -1};
+		} else {
+			x->plmn = -1;
+		}
+		break;
+	case NR_T_SIB_MCC:
+		if (first) s->mcc = 10 * (s->mcc < 0 ? 0 : s->mcc) + (int)v;
+		if (pl) pl->mcc = 10 * (pl->mcc < 0 ? 0 : pl->mcc) + (int)v;
+		break;
+	case NR_T_SIB_MNC:
+		if (first) s->mnc_digits = (int)v;
+		if (pl) pl->mnc_digits = (int)v;
+		break;
+	case NR_T_SIB_DIGIT:
+		if (first) s->mnc = 10 * s->mnc + (int)v;
+		if (pl) pl->mnc = 10 * pl->mnc + (int)v;
+		break;
 	case NR_T_SIB_TAC: if (x->nets == 1) s->tac = v; break;
 	case NR_T_SIB_RESERVED: if (x->nets == 1) s->reserved = !v; break;
+	case NR_T_SIB_CELL_ID:
+		if (x->nets == 1) s->nci = (uint64_t)w->high << 32 | v, s->nci_valid = true;
+		break;
+	case NR_T_SIB_RES_OTHER: s->reserved_other = true; break;
 	case NR_T_SIB_DOWN: x->bwp = &s->down, x->carrier = &s->carrier, x->prbs = &s->carrier_prbs; break;
 	case NR_T_SIB_UP: x->bwp = &s->up, x->carrier = &s->up_carrier, x->prbs = &s->up_prbs; break;
 	case NR_T_SIB_POINT_A: s->point_a = (int)v; break;
@@ -483,14 +506,26 @@ static void sib1_hit(struct walk *w, unsigned tag, unsigned v)
 	}
 }
 
-int nr_sib1_parse(const uint8_t *data, size_t bytes, struct nr_sib1 *s)
+static int sib1_walk_parse(const uint8_t *data, size_t bytes, struct nr_sib1 *s, bool strict)
 {
-	struct sib1_walk x = {.s = s};
+	struct sib1_walk x = {.s = s, .plmn = -1};
 	struct walk w = {.in = {.bytes = data, .bits = 8 * bytes}, .sib1 = &x, .hit = sib1_hit};
 	memset(s, 0, sizeof(*s));
 	if (rrc_read(&w.in, 2) != 1) return -1;	/* c1, SIB1 */
-	(void)describe(&w, nr_asn + NR_ASN_SIB1 - described, 0);
-	return x.bad || !s->down.prbs || w.in.truncated ? -1 : 0;
+	(void)describe(&w, nr_asn + (NR_ASN_SIB1 - described), 0);
+	if (w.in.truncated) return -1;
+	if (strict && (x.bad || !s->down.prbs)) return -1;
+	return 0;
+}
+
+int nr_sib1_parse(const uint8_t *data, size_t bytes, struct nr_sib1 *s)
+{
+	return sib1_walk_parse(data, bytes, s, true);
+}
+
+int nr_sib1_parse_lenient(const uint8_t *data, size_t bytes, struct nr_sib1 *s)
+{
+	return sib1_walk_parse(data, bytes, s, false);
 }
 
 /* Writer */

@@ -22,6 +22,13 @@ static bool has_crs(int l)
 	return l == 0 || l == 4 || l == 7 || l == 11 || (L20_FOUR && (l == 1 || l == 8));
 }
 
+/* PDSCH data REs of one PRB in OFDM symbol l. */
+static inline unsigned pdsch_re_mask(int nsc, int prb, bool centre, bool crs, int l)
+{
+	if (L20_ONE) return lte20_pdsch_re_mask_1p(nsc, prb, centre, crs, L20_VSHIFT, l % 7 == 4);
+	return lte20_pdsch_re_mask(nsc, prb, centre, crs, L20_VSHIFT % 3);
+}
+
 /* PSS/SSS (symbols 5, 6 of subframes 0 and 5) and PBCH (symbols 7..10 of subframe 0) take the
  * centre 6 PRB. TDD: the SSS is symbol 13 of subframes 0 and 5, the PSS symbol 2 of subframes 1 and 6. */
 static bool centre_reserved(unsigned sf, int l)
@@ -192,14 +199,15 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 		uint8_t *out, size_t cap)
 {
 	const struct l20_control_state *cs = &l20_cs;
-	const int cfi = control->cfi, K = grant->tbs + 24;
+	/* nctrl: the control region's OFDM symbols (CFI + 1 on cells of 10 PRB or less). */
+	const int cfi = control->nctrl ? control->nctrl : control->cfi, K = grant->tbs + 24;
 	srsran_cbsegm_t seg;
 	int lo = grant->rb_start, hi = lo;
 
 	for (int p = lo; p < L20_NPRB; p++) {
 		if (grant->prb[p / 32] & (1U << (p % 32))) hi = p + 1;
 	}
-	if (!cs->valid || cs->start != start || cs->sf != sf || cfi < 1 || cfi > 3 || hi <= lo || grant->tbs == 0U) {
+	if (!cs->valid || cs->start != start || cs->sf != sf || cfi < 1 || cfi > 4 || hi <= lo || grant->tbs == 0U) {
 		return -EINVAL;
 	}
 	const int qm = grant->modulation;
@@ -247,7 +255,7 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 				goto done;
 			}
 		}
-		for (int port = 0; port < 2; port++) {
+		for (int port = 0; port < (L20_ONE ? 1 : 2); port++) {
 			int first;
 
 			if (c == 0) {
@@ -286,11 +294,12 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 #define SYMBOL_TURN(l) (slot_turn * (float)(l20_symbol_offset(l) - l20_symbol_offset(0)) * (1.0f / 15360.0f))
 	/* One layer: the second port's precoder weight (36.211 table 6.3.4.2.3-1). */
 	static const cf weight[4] = {1, -1, I, -I};
-	const bool diversity = grant->precoding == 0U;
-	const cf w = diversity ? 0 : weight[grant->precoding - 1U];
+	/* One port: no transmit diversity, every RE its own symbol on port 0 (the non-diversity below with w = 0). */
+	const bool diversity = grant->precoding == 0U && !L20_ONE;
+	const cf w = diversity || L20_ONE || grant->precoding == 0U ? 0 : weight[grant->precoding - 1U];
 	float power = 0;
 
-	for (int port = 0; port < 2; port++) {
+	for (int port = 0; port < (L20_ONE ? 1 : 2); port++) {
 		for (int g = 0; g < np; g++) {
 			const int k = kp0 + 3 * g, la = (k - first0[port]) % 6 == 0 ? 0 : 4;
 			int16_t *a = PIL(0, port, g);
@@ -314,7 +323,7 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 	}
 	/* Each port's channel smoothed over 5 grid points (15 subcarriers), the mean phase step (timing) taken out and
 	 * back: in a precoder's null the estimate's noise limits. The result goes to slot 1's grid. */
-	for (int port = 0; port < 2; port++) {
+	for (int port = 0; port < (L20_ONE ? 1 : 2); port++) {
 		cf turn = 0;
 
 		for (int g = 0; g + 1 < np; g++) {
@@ -347,7 +356,7 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 	 * precoder nulls 20-30 PRBs; scaled by the ports' power those soft bits rounded to 0. */
 	for (int g = 0; g < np; g++) {
 		const int16_t *a = PIL(0, 0, g), *b = PIL(0, 1, g);
-		const cf h0 = (float)a[0] + (float)a[1] * I, h1 = (float)b[0] + (float)b[1] * I;
+		const cf h0 = (float)a[0] + (float)a[1] * I, h1 = L20_ONE ? 0 : (float)b[0] + (float)b[1] * I;
 
 		if (diversity) {
 			power += crealf(h0 * conjf(h0)) + crealf(h1 * conjf(h1));
@@ -367,7 +376,7 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 
 		for (int p = lo; p < hi; p++) {
 			if (grant->prb[p / 32] & (1U << (p % 32))) {
-				const unsigned mask = lte20_pdsch_re_mask(L20_NSC, p, reserved, crs, vs3);
+				const unsigned mask = pdsch_re_mask(L20_NSC, p, reserved, crs, l);
 
 				e_bits += qm * __builtin_popcount(mask);
 			}
@@ -413,7 +422,7 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 				if (!(grant->prb[p / 32] & (1U << (p % 32)))) {
 					continue;
 				}
-				const unsigned mask = lte20_pdsch_re_mask(L20_NSC, p, reserved, crs, vs3);
+				const unsigned mask = pdsch_re_mask(L20_NSC, p, reserved, crs, l);
 				int a = -1;
 				cf ra = 0;
 
@@ -430,9 +439,9 @@ int lte20_pdsch(const struct esp_sdr_rx_span *span, int start, unsigned sf,
 					}
 					const int kk = (diversity ? (a + kabs) >> 1 : kabs) - kp0, g = (kk * 21846) >> 16; /* kk / 3 */
 					const float f = (float)(kk - 3 * g) * (1.0f / 3.0f);
-					cf hh[2];
+					cf hh[2] = {0, 0};
 
-					for (int port = 0; port < 2; port++) {
+					for (int port = 0; port < (L20_ONE ? 1 : 2); port++) {
 						const int16_t *h0 = PIL(0, port, g);
 						const cf u = (float)h0[0] + (float)h0[1] * I, v = (float)h0[2] + (float)h0[3] * I;
 

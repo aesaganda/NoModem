@@ -1,0 +1,214 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "scan-v2.json",
+	"title": "cell_scan LTE cell report (v2)",
+	"description": "JSON Schema for one LTE cell JSON object emitted by scan_report_json_lines()/scan_report_cells() (scan.c / apps/cell_scan). One object per line (JSONL); legacy console output prefixes each line with \"JSON \". signal_db is a relative dBFS-like level and snr_db is a post-correlation estimate in dB: neither is dBm and neither is calibrated. Non-finite floats are reported as 0. The scan summary object is at #/$defs/summary; 5G NR cells are described by nr-scan-v2.json.",
+	"$ref": "#/$defs/lte_cell",
+	"$defs": {
+		"lte_cell": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"type",
+				"mhz",
+				"band",
+				"pci",
+				"duplex",
+				"cp",
+				"signal_db",
+				"snr_db",
+				"sib1",
+				"weak",
+				"sss"
+			],
+			"properties": {
+				"type": {
+					"const": "lte",
+					"description": "Record discriminator."
+				},
+				"mhz": {
+					"type": "number",
+					"minimum": 0,
+					"description": "Cell centre (raster) frequency in MHz, 100 kHz raster (one decimal place)."
+				},
+				"band": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "E-UTRA band number: from SIB1 when decoded and < 64, otherwise inferred from the frequency (TDD bands by frequency; 0 if unknown)."
+				},
+				"pci": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 503,
+					"description": "Physical cell identity."
+				},
+				"duplex": {
+					"enum": ["FDD", "TDD"],
+					"description": "Duplex mode from the detected SSS timing hypothesis."
+				},
+				"cp": {
+					"enum": ["normal", "extended"],
+					"description": "Cyclic prefix length. Extended-CP cells are detected but not decoded."
+				},
+				"signal_db": {
+					"type": "number",
+					"description": "Relative signal level in dBFS-like units (not dBm, not calibrated); 0 if non-finite."
+				},
+				"snr_db": {
+					"type": "number",
+					"description": "Post-correlation SNR estimate in dB (not a calibrated or equalised SNR); 0 if non-finite."
+				},
+				"sib1": {
+					"type": "boolean",
+					"description": "True when SIB1 was decoded; plmn, tac, cell_id and barred are then present."
+				},
+				"weak": {
+					"type": "boolean",
+					"description": "Weak SSS candidate, kept only when confirmed by a MIB."
+				},
+				"sss": {
+					"type": "number",
+					"minimum": 0,
+					"maximum": 1,
+					"description": "Normalised SSS correlation metric (0..1); 0 if non-finite."
+				},
+				"prb": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 110,
+					"description": "Number of PRBs from the MIB (6 = 1.4 MHz, 15 = 3 MHz, 25 = 5 MHz, 50 = 10 MHz, 75 = 15 MHz, 100 = 20 MHz); present when a MIB was decoded."
+				},
+				"ports": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 4,
+					"description": "CRS antenna ports from the MIB; present with prb."
+				},
+				"offset_hz": {
+					"type": "number",
+					"description": "Measured cell frequency offset from the tuned LO in Hz; present with prb."
+				},
+				"xtal_ppb": {
+					"type": "integer",
+					"description": "Crystal error/correction estimate in ppb derived from this cell; present with prb."
+				},
+				"plmn": {
+					"type": "array",
+					"maxItems": 6,
+					"items": {
+						"type": "string",
+						"pattern": "^[0-9]{3}-[0-9]{2,3}$"
+					},
+					"description": "Broadcast PLMN identities as \"MCC-MNC\" strings (MNC zero-padded to 2 or 3 digits); present when sib1 is true."
+				},
+				"tac": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 65535,
+					"description": "Tracking area code (16 bits); present when sib1 is true."
+				},
+				"cell_id": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 268435455,
+					"description": "E-UTRAN cell identity (28 bits); present when sib1 is true."
+				},
+				"barred": {
+					"type": "boolean",
+					"description": "Cell barred flag from SIB1; present when sib1 is true."
+				},
+				"tdd_config": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 6,
+					"description": "TDD UL/DL configuration from SIB1; present when sib1 is true and the cell broadcasts one."
+				},
+				"tdd_ssp": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 8,
+					"description": "Legacy name for the TDD special subframe pattern from SIB1; present with tdd_config."
+				},
+				"tdd_special": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 8,
+					"description": "TDD special subframe pattern from SIB1 (same value as tdd_ssp); present with tdd_config."
+				}
+			}
+		},
+		"summary": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["type", "points", "skipped", "unreachable", "uncaptured", "cells", "seconds"],
+			"properties": {
+				"type": {
+					"const": "summary",
+					"description": "Record discriminator."
+				},
+				"points": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Raster points searched."
+				},
+				"skipped": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Raster points skipped because a found cell's occupied band covers them."
+				},
+				"unreachable": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Raster points outside the radio's tuning reach."
+				},
+				"uncaptured": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Capture attempts that failed and were counted."
+				},
+				"cells": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Number of cells found."
+				},
+				"seconds": {
+					"type": "number",
+					"minimum": 0,
+					"description": "Wall-clock scan duration in seconds; 0 if non-finite."
+				},
+				"xtal_ppb": {
+					"type": "integer",
+					"description": "Crystal correction/estimate in ppb; omitted when no crystal value was measured or stored."
+				},
+				"stages": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["capture_ms", "search_ms", "sss_ms", "mib_ms", "sib1_ms"],
+					"description": "Optional per-stage totals in milliseconds; omitted when stages were not measured.",
+					"properties": {
+						"capture_ms": {
+							"type": "number",
+							"description": "Total time in the capture stage, ms; 0 if non-finite."
+						},
+						"search_ms": {
+							"type": "number",
+							"description": "Total time in the PSS search stage, ms; 0 if non-finite."
+						},
+						"sss_ms": {
+							"type": "number",
+							"description": "Total time in the SSS stage, ms; 0 if non-finite."
+						},
+						"mib_ms": {
+							"type": "number",
+							"description": "Total time in the MIB decode stage, ms; 0 if non-finite."
+						},
+						"sib1_ms": {
+							"type": "number",
+							"description": "Total time in the SIB1 decode stage, ms; 0 if non-finite."
+						}
+					}
+				}
+			}
+		}
+	}
+}

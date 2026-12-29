@@ -10,7 +10,7 @@
 typedef float complex cf;
 
 #define L20_NFFT 2048
-/* The cell's PRBs: 100, or 75 or 100 from lte20_cell_set() (any-cell builds); subcarriers and CRS per port and
+/* The cell's PRBs: 100, or any 6..100 from lte20_cell_set() (any-cell builds); subcarriers and CRS per port and
  * symbol follow. Arrays take the 100 PRB maximum. */
 #if CONFIG_LTE_PHY_ANY_CELL
 extern int l20_nprb;
@@ -22,18 +22,26 @@ extern int l20_nprb;
 #define L20_NCRS (2 * L20_NPRB)
 #define L20_NSC_MAX (12 * LTE20_NPRB)
 #define L20_NCRS_MAX (2 * LTE20_NPRB)
-/* Bits of a localized allocation (RIV), ceil(log2(N (N + 1) / 2)): 13 at 100 PRB, 12 at 75; DCI 0/1A: 15 more. */
-#define L20_RIV_BITS (L20_NPRB > 90 ? 13 : 12)
+/* Bits of a localized allocation (RIV), ceil(log2(N (N + 1) / 2)): 5, 7, 9, 11, 12, 13 for 6..100 PRB. */
+#define L20_RIV_BITS (lte20_riv_bits((int)L20_NPRB))
 #define L20_UP 96             /* 30.72 = 40 * 96 / 125 */
 #define L20_DOWN 125
 #define L20_ADV 12            /* FFT window start, 30.72 MS/s samples inside the cyclic prefix */
 #define L20_VSHIFT (LTE20_PCI % 6)
 #if CONFIG_LTE_PHY_ANY_CELL
 #define L20_FOUR (l20_regs.ports == 4) /* lte20_cell_set() */
+#define L20_ONE (l20_regs.ports == 1)
 #else
 #define L20_FOUR 0
+#define L20_ONE 0
 #endif
+/* fft[0] is the PDSCH pilot grid buffer, fft[1]/fft[2] the stream's two, and (any-cell builds) fft[3] the last
+ * symbol of a 4-symbol control region (cells of 10 PRB or less, CFI 3). */
+#if CONFIG_LTE_PHY_ANY_CELL
+#define L20_BUFS 4
+#else
 #define L20_BUFS 3
+#endif
 
 /* The subframe start nearest to nominal within +-radius, by the CPs of symbols 0 and 4 (1 and 2 in a control
  * capture); *cfo_hz (may be NULL): their fractional CFO. Returns nominal when no CP peak was found (*locked false). */
@@ -147,8 +155,8 @@ struct l20_control_state {
 	int start;
 	unsigned sf;
 	bool valid;
-	bool erased2; /* CFI 3 from a two-symbol capture: symbol 2's REGs read as erasures (soft bits 0) */
-	cf rot[3]; /* turns symbols 0..2 back by the CFO (against symbol 0) */
+	uint8_t have_sym; /* bit l: the FFT grid of control symbol l is in l20.fft[l]; else it reads as erasures */
+	cf rot[4]; /* turns symbols 0..3 back by the CFO (against symbol 0) */
 };
 extern float l20_cfo_hz; /* the downlink CFO (Hz) taken out per symbol; set by lte20_rx_capture() */
 /* The phase the CFO adds from symbol 0 to symbol l, radians. */

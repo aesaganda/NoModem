@@ -17,6 +17,7 @@
 #include "bands.h"
 #include "scan.h"
 #include "scan_sched.h"
+#include "scan_report.h"
 #include "candidates.h"
 #include "lte20.h"
 #include "sdr_os.h"
@@ -46,7 +47,10 @@ int scan_init(float *mem)
 	scan_work[1] = g_x0;
 	g_x1 = g_x0 + 2 * 1024;
 	pss_init((int16_t *)p, w);
-	return sdr_phy_worker_start_on(0); /* the SIB1 decoder hands FFTs to the other core */
+	const int rc = sdr_phy_worker_start_on(0); /* the SIB1 decoder and the PSS search hand work to the other core */
+	/* PSS worker scratch reuses g_x1 (free while pss_search_at runs): 8 KB = 2*1024 int16 + 1024 float. */
+	if (rc == 0) pss_set_worker_work((int16_t *)g_x1);
+	return rc;
 }
 
 int scan_diag;
@@ -210,12 +214,15 @@ static int mib_accept(struct cell *c, const struct esp_sdr_mib *mib, uint64_t *f
 	c->ports = mib->ports;
 	c->sfn = mib->sfn;
 	esp_sdr_dl_set_ports(mib->ports);
-	if (mib->nprb == 50 && mib->ports != 1 && esp_sdr_cell_regs_build(c->pci, mib->phich_res, mib->phich_ext) != 0)
+	if (mib->nprb == 50 && esp_sdr_cell_regs_build(c->pci, mib->phich_res, mib->phich_ext) != 0)
 		return -EINVAL;
-	/* The 15/20 MHz decoder only with PSRAM: without it, its ~40 KB would come from internal RAM. */
-	if ((mib->nprb == 75 || mib->nprb == 100) && mib->ports != 1 &&
-	    (heap_caps_get_total_size(MALLOC_CAP_SPIRAM) == 0 ||
-	     lte20_cell_set(c->pci, mib->ports, mib->phich_res, mib->phich_ext, mib->nprb) != 0))
+	/* lte20: every width 6..100 PRB and 1/2/4 ports (15/20 MHz and TDD only there). Its ~55 KB come from PSRAM when
+	 * the board has it; without PSRAM, 15/20 MHz cells need PSRAM and narrower ones only go ahead when the internal
+	 * heap has the room. */
+	const bool has_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) != 0;
+	const bool big = mib->nprb == 75 || mib->nprb == 100;
+	const bool room = has_psram || (!big && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) >= 72 * 1024);
+	if (!room || lte20_cell_set(c->pci, mib->ports, mib->phich_res, mib->phich_ext, mib->nprb) != 0)
 		c->sib1_no_mem = true;
 	if (scan_diag && mib->frames > 1) P("diag   MIB from %d frames combined\n", mib->frames);
 	return 1;
@@ -522,8 +529,9 @@ static void details(struct cell *c, bool want_sib1)
 				esp_sdr_dl_set_cfo(c->xtal_ok ? 0.0f : cfo);
 				read_sib1(c, frame_start, &b);
 				if (scan_diag && c->sib1) read_sib2_diag(c, frame_start, &b);
-			} else if ((c->nprb == 75 || c->nprb == 100) && c->ports != 1 && !c->sib1_no_mem)
+			} else if (!c->sib1_no_mem) {
 				read_sib1_20(c, frame_start, c->xtal_ok ? 0.0f : cfo, tdd);
+			}
 		}
 		if (scan_diag) read_sfn_diag(c, frame_start, &b);
 #endif
@@ -674,76 +682,15 @@ void scan_lock(int32_t khz, int pci, int shifts)
 	P("lock: stopped\n");
 }
 
-/* SIB1's band, or the frequency's (no SIB1, or SIB1's 64: a band above 64). */
-static int band_of(const struct cell *c)
+static void console_out(void *ctx, const char *s)
 {
-	if (c->sib1 && c->si.band < 64) return c->si.band;		/* what the cell says */
-	if (c->layout >= CS_TDD_NORMAL) return scan_band_tdd(c->khz);	/* the frequency's TDD band */
-	return c->band;
-}
-
-static void plmns(const struct cell *c, char *s, size_t size)
-{
-	size_t at = 0;
-	s[0] = 0;
-	for (int i = 0; i < c->si.nplmn && at + 12 < size; i++)
-		at += (size_t)snprintf(s + at, size - at, "%s%03d/%0*d", i ? " " : "", c->si.plmn[i].mcc,
-				       c->si.plmn[i].mnc_digits, c->si.plmn[i].mnc);
+	(void)ctx;
+	P("%s", s);
 }
 
 void scan_print(const struct cell *c, int n)
 {
-	const struct cell *const base = c;
-	P("\n   MHz   band  PCI  type  width   ports  signal (dB, relative)  SNR (dB)  details\n");
-	for (int i = 0; i < n; i++, c++) {
-		char details[160] = ""; /* PLMNs (63), TAC, cell, barred, TDD config */
-		if (c->layout == CS_TDD_EXT) snprintf(details, sizeof(details), "TDD extended CP: not supported");
-		else if (c->layout == CS_FDD_EXT) snprintf(details, sizeof(details), "extended CP: not supported");
-		else if (!c->nprb) snprintf(details, sizeof(details), "no MIB (weak?)");
-		else if (c->layout == CS_TDD_NORMAL && !c->sib1 && c->nprb == 50)
-			snprintf(details, sizeof(details), "TDD: SIB1 of 10 MHz TDD cells not yet");
-		else if (c->sib1) {
-			char p[64], tdd[40] = "";
-			plmns(c, p, sizeof(p));
-			if (c->si.tdd_config >= 0)
-				snprintf(tdd, sizeof(tdd), " TDD config %d/%d", c->si.tdd_config, c->si.tdd_ssp);
-			snprintf(details, sizeof(details), "PLMN %s TAC %u cell %u%s%s", p, c->si.tac, c->si.cell_id,
-				 c->si.barred ? " barred" : "", tdd);
-		} else if (c->nprb != 50 && c->nprb != 75 && c->nprb != 100) {
-			snprintf(details, sizeof(details), "details: 10, 15 and 20 MHz cells only for now");
-		} else if (c->sib1_no_mem) {
-			snprintf(details, sizeof(details), "details: 15/20 MHz cells need a board with PSRAM");
-		} else if (c->ports == 1) {
-			snprintf(details, sizeof(details), "details: 2- and 4-port cells only for now");
-		} else {
-			snprintf(details, sizeof(details), "no SIB1 (weak?)");
-		}
-		char width[24] = "-";
-		if (c->nprb) snprintf(width, sizeof(width), "%g MHz", c->nprb == 6 ? 1.4 : c->nprb / 5.0);
-		P("%6ld.%ld %4d  %3d  %-4s  %-7s %5s  %21.1f  %8.1f  %s\n", (long)(c->khz / 1000),
-		  (long)(c->khz % 1000 / 100), band_of(c), c->pci, c->layout >= CS_TDD_NORMAL ? "TDD" : "FDD",
-		  width, c->nprb ? (char[2]){(char)('0' + c->ports), 0} : "-", c->signal_db, c->snr_db, details);
-	}
-	P("\n");
-	for (int i = 0; i < n; i++) { /* one JSON line per cell */
-		const struct cell *x = base + i;
-		char p[96] = "";
-		size_t at = 0;
-		for (int j = 0; x->sib1 && j < x->si.nplmn; j++)
-			at += (size_t)snprintf(p + at, sizeof(p) - at, "%s\"%03d-%0*d\"", j ? "," : "", x->si.plmn[j].mcc,
-					       x->si.plmn[j].mnc_digits, x->si.plmn[j].mnc);
-		P("JSON {\"mhz\":%ld.%ld,\"band\":%d,\"pci\":%d,\"duplex\":\"%s\",\"cp\":\"%s\",\"signal_db\":%.1f,"
-		  "\"snr_db\":%.1f", (long)(x->khz / 1000), (long)(x->khz % 1000 / 100), band_of(x),
-		  x->pci, x->layout >= CS_TDD_NORMAL ? "TDD" : "FDD", x->layout % 2 ? "extended" : "normal",
-		  x->signal_db, x->snr_db);
-		if (x->nprb) P(",\"prb\":%d,\"ports\":%d,\"offset_hz\":%.0f,\"xtal_ppb\":%ld", x->nprb, x->ports, x->cfo_hz,
-			       (long)x->ppb);
-		if (x->sib1) P(",\"plmn\":[%s],\"tac\":%u,\"cell_id\":%u,\"barred\":%s", p, x->si.tac, x->si.cell_id,
-			       x->si.barred ? "true" : "false");
-		if (x->sib1 && x->si.tdd_config >= 0)
-			P(",\"tdd_config\":%d,\"tdd_ssp\":%d", x->si.tdd_config, x->si.tdd_ssp);
-		P("}\n");
-	}
+	scan_report_cells(c, n, console_out, NULL);
 }
 
 void scan_selftest(void)

@@ -34,23 +34,24 @@ gives you.
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
 | `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz) or `scan 41` (TDD, 2496–2690 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
-| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
+| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal, the MIB, and for 15 kHz cells with CORESET0 48 PRB x 1 symbol their SIB1: PLMN, TAC, cell identity and a built-in operator name lookup. Faster after an LTE `scan` has stored the crystal |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
 | `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (a value you measured, e.g. with `ppb` below and `lock`) / forget the crystal correction |
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |
 | `diag <MHz>` | One raster point with every step of the search printed (the crystal value is not stored) |
 | `ppb <value>` | Sets the crystal correction (ppb, positive when the board's clock runs high) until the next reset, without storing it: for a board whose cells never give a MIB. A steady `lock` offset of +46.9 kHz at 2137.5 MHz is `ppb -21941` |
 | `gain <index>` | Fixed receive gain, an index into the radio's gain table, not dB (the start sets 75, for weak cells on a PCB antenna; use `gain 40` for strong or cabled ones; `-1` hands it to the radio's AGC) |
+| `scan json` / `scan jsonl` / `scan csv` / `scan summary` | Report formats of the last scan: prefixed JSON lines (as printed), pure JSONL for `jq`, RFC-4180 CSV, or a summary with the crystal value |
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 
 **The table:** frequency, band, cell number (PCI), FDD or TDD, width and antenna ports (from the cell's MIB),
-signal (dB, relative to this board's input) and SNR. For 10, 15 and 20 MHz FDD cells and 15 and 20 MHz TDD cells with 2
-or 4 ports, `details` shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity;
-TDD cells also their UL/DL configuration and special subframe pattern (`TDD config 2/7`). 15 and 20 MHz need
-a board with PSRAM (`details: 15/20 MHz cells need a board with PSRAM`). Other widths say `details: 10, 15 and 20
-MHz cells only for now`; 1-port cells say `details: 2- and 4-port cells only for now`. 10 MHz TDD cells give their
-MIB only (`TDD: SIB1 of 10 MHz TDD cells not yet`); extended-CP cells (rare) may be missed, and TDD ones say `TDD
-extended CP: not supported`. Every cell also gets one `JSON` line.
+signal (dB, relative to this board's input) and SNR. For normal-CP cells of any width (1.4 to 20 MHz) with 1, 2 or 4
+ports, `details` shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity;
+TDD cells also their UL/DL configuration and special subframe pattern (`TDD config 2/7`). 15 and 20 MHz need a board
+with PSRAM (`details: SIB1 needs more memory`); without PSRAM narrower cells decode only when the internal heap has the
+room. Extended-CP cells (rare) may be missed: `extended CP: not supported`, `TDD extended CP: not supported`. Every cell
+also gets one `JSON` line. The 5G table adds each NR cell's SIB1 (PLMN, TAC, cell identity, operator lookup when
+built in) as `JSON` lines too.
 A very strong cell (for example one cabled to the board) also reaches the radio 16, 32 or 48 MHz away from its
 frequency, because the 16 MS/s capture folds them onto each other. The scanner re-checks every cell it finds with a
 40 MS/s capture, where such copies land elsewhere, and lists only the real one.

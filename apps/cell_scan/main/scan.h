@@ -71,5 +71,5 @@ const struct nr_found *nr_scan_found(int *n);
 
 /* The crystal: the strongest cell's offset measured again (4 subframes); 0 and *ppb, or -1 (no cell with a MIB). */
 int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which);
-void scan_print(const struct cell *c, int n);
+void scan_print(const struct cell *c, int n); /* table + JSON lines (scan_report.c) */
 #endif
