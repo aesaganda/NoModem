@@ -389,6 +389,63 @@ the PC Python 3 with `pyserial` and the speech coder's library (Debian, Ubuntu: 
 The PC prints `call: taken`, and at the end how many frames came, how many were lost or late, and where it saved what a
 listener would have heard (`.build/calls/`, never part of the repository).
 
+## The 3G cell and phone
+
+`apps/umts_cell` is a small 3G test cell, `apps/umts_phone` a 3G phone **for this cell only**, still work in progress. How far each is:
+[README](../README.md#progress). Both use one frequency: 2140 MHz down, 1950 MHz up (band 1).
+
+> **Shielded lab or licence only**, as for the 4G test cell above: cable first, test devices and test SIMs only. **A phone on this cell reaches
+> nobody by a call, and emergency calls are refused.**
+
+**One board or two.** One board alone sends and listens by turns: sign-in, text messages and slow data. For phone calls and
+usable internet one board sends and a second one hears, each with its own cable to the phone, both on the PC's USB.
+
+Run the scanner once on each board first: all of them use the crystal value it stores, and the cell does not start without one. Then:
+
+```sh
+cd apps/umts_cell                            # the phone: apps/umts_phone and UMTS_PHONE_LAB=1
+export UMTS_CELL_LAB=1                       # transmit allowed: lab only
+# export UMTS_CELL_PART=send                 # two boards: the sending one ...
+# export UMTS_CELL_PART=hear                 # ... and the hearing one (it has no transmit code)
+idf.py set-target esp32s3
+idf.py -p <port> build flash
+```
+
+Set these before the first `set-target`, with a new build folder for each part. From the repository root, let the PC take the port:
+
+```sh
+python3 scripts/lab/internet.py <port>                                   # one board
+python3 scripts/lab/umts_two.py <port of the sender> <port of the ear>   # two boards; needs libopencore-amrnb0 for calls
+```
+
+What you type there goes to the cell. Start it with one line, up to two cards on it:
+
+```
+s <seconds> <power step, 0 to 8> <barred, 0 or 1> <options> <IMSI> <K, 32 hex digits> <OPc, 32 hex digits>
+```
+
+Options, add them up: 1 for larger data blocks (faster), 2 for encryption, and with two boards 4 for a data channel. **For internet on two boards
+use 5:** 38 kB/s down and 5.8 up with an Android phone. The channel comes with the phone's mobile data and goes after 30 quiet seconds; while one
+phone has it, a second one and calls wait. **Phone calls work without encryption only**, and with mobile data switched off on the phone.
+Start with a low power step.
+
+| Type | What |
+|---|---|
+| `t 99910001 Hello` | A text to the first card's phone; `99910002` is the second card's. A phone's texts to `15550100` appear here |
+| `o 99910001 15550123` | Two boards: calls the phone, with that number shown. `e` hangs up. A phone's own call is taken at once |
+| any other key | The cell falls silent at once |
+
+The far end of a call says a made-up vowel. What the phone says is only counted, never kept.
+
+**The limits:** network codes 001 and 999 only, low power, one phone in a call. A run starts below 60 C
+and stops at 95 C. How hot the chip gets depends on the board: alone at power step 5, one had 51 C after 2 minutes, another 95 C after 80 s;
+two boards stayed at 64 C.
+After each run the board restarts and waits for the next line.
+
+**Our 3G phone** takes no card: it has a made-up one, `999700000000001` with the published test keys of 3GPP TS 35.208 (set 1), and that
+goes on the cell's start line. Use it with the cell on one board. `s 20` listens for 20 seconds; `a 60 2` signs in, opens a data
+session and pings the cell for 60 seconds, at power step 2 of 0 to 3.
+
 ## Tests on a PC
 
 They need no board and send nothing. Linux, a C compiler with 32-bit support (`gcc-multilib`); with `tshark` and Python's
@@ -401,6 +458,8 @@ They need no board and send nothing. Linux, a C compiler with 32-bit support (`g
 | `components/tower/core/host/build.sh run`, `inet_test.sh`, `components/tower/enb/host/run.sh` | The 4G cell: sign-in, internet, radio side |
 | `components/common/nr_l3/host/run.sh` | 5G messages, keys, phone and cell against each other |
 | `components/modem/nr_ue/host/run.sh` | The 5G phone's access and sign-in against the cell's code |
+| `components/common/umts/host/run.sh` | 3G ciphers against published values, messages, phone and cell against each other |
+| `components/tower/umts/host/run.sh` | The 3G apps themselves, each a process, over a made-up cable |
 
 The checks on GitHub run these. Three more are optional and not run there: `components/common/nr/host/run.sh` needs recordings
 of 5G cells and `components/tower/nr/host/run.sh` srsRAN 4G's source and build (it judges the 5G cell's signals), which are not

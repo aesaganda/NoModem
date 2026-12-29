@@ -57,7 +57,25 @@ antenna and a PC are enough.
 
 ## 3G
 
-A cell's signal went out over a cable in a first short test. No phone has seen it. The code is not published yet.
+`apps/umts_cell`, `apps/umts_phone`, lab only.
+
+| Item | Status |
+|---|---|
+| Cell on one board: sign-in, encryption, text messages | done with one Android phone, over a cable |
+| Cell on two boards: the same, and phone calls | done with one Android phone, over a cable: 5 of 5 calls to the phone, 4 of 5 from it |
+| Calls from the phone, every time | open; once the hearing board did not find the phone on the call's channel, and the call was given up after 12 s |
+| Cell on two boards: internet | done with the same phone: 38 kB/s down for one file, 5.8 kB/s up, small web pages after 1 s |
+| Internet: websites in the phone's browser | done: readable after 3 to 17 s; the first one after the sign-in 26 to 45 s before the faster channel, open |
+| Internet: runs over 6 minutes | open |
+| Internet: a second phone at the same time | open; one phone has the data channel, and the hearing board hears no other meanwhile |
+| Internet on one board, at a usable speed | open; about 0.6 kB/s up |
+| Internet: faster still | open; the phone's way up is the next limit, it needs a turbo decoder |
+| Cell on two boards without a PC between them | open; the PC carries the hearing board's lines |
+| Cell on one board: long runs | open; 2 minutes without a limit in sight on one board, on another the run ended at 95 C after 80 s |
+| Two commercial phones at once | open; one together with our own phone worked with an older test program |
+| Calls with encryption, or beside mobile data | open; the cell refuses them |
+| Phone: sign in to a cell that is not ours | open; it knows our own cell's timetable only |
+| Phone: text messages, calls | open |
 
 Reports help too: a [scan report](../.github/ISSUE_TEMPLATE/scan-report.yml) or a
 [board report](../.github/ISSUE_TEMPLATE/board-report.yml) tells which boards, antennas and bands work.

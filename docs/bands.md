@@ -14,6 +14,8 @@ The S3's radio is made for 2.4 GHz Wi-Fi. It reaches about **1840 to 2780 MHz**.
 | 5, 8, 12, 13, 20, 28, 71 | – | – | – | Too low (below 1000 MHz) |
 | 42, 43, 48 | – | – | – | Too high (3400 MHz and up) |
 
+**3G:** the cell and the phone run on band 1 only (2140 MHz down, 1950 MHz up). The scanner does not look for 3G.
+
 **5G:** the scanner is tested on n1. It also searches n3 (part), n7, n25, n30, n34, n38 to n41, n66 and n70. The 5G phone and the 5G cell run on n1 only (2140 MHz down, 1950 MHz up). The common n78 (3300-3800 MHz) is too high and n28 (below 1000 MHz) too low.
 
 <details>

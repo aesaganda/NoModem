@@ -57,8 +57,8 @@ size_t tower_host_down(const uint8_t ue[4], uint8_t *ip, size_t capacity)
 	if (whole) unanswered = 0;
 	/* A packet for another phone waits a second for it; so does the rest of a broken one. */
 	if (ours || (whole && size == 2) || (got && now() - since > 1000)) got = asked = 0;
-	if (!got && (!asked || now() - asked > 1000)) {
-		(void)sdr_console_printf("ip? %d\n", TOWER_HOST_MTU);
+	if (!got && capacity && (!asked || now() - asked > 1000)) {
+		(void)sdr_console_printf("ip? %u\n", (unsigned)(capacity < TOWER_HOST_MTU ? capacity : TOWER_HOST_MTU));
 		asked = now();
 		unanswered += unanswered < gone;
 	}

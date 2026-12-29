@@ -1,5 +1,5 @@
 # Checks every pull request (and main): the apps build with ESP-IDF 6.1.1 (lte_sockets once per cell width), and the host tests pass.
-# The builds of cell_scan and nr_phone also run no_tx.cmake: they fail here if transmit code is linked into them.
+# The builds of cell_scan, nr_phone, umts_phone and umts_cell's hearing board also run no_tx.cmake: they fail here if transmit code is linked into them.
 # Two test scripts are not here, they need files that are not in the repository: components/common/nr/host/run.sh
 # (recordings) and components/tower/nr/host/run.sh (srsRAN's source and build).
 # No lab builds, nothing from private/, no secrets: read-only.
@@ -20,16 +20,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [cell_scan, lte_sockets, cell_tower, nr_phone, nr_cell]
+        app: [cell_scan, lte_sockets, cell_tower, nr_phone, nr_cell, umts_phone, umts_cell]
         cell_20mhz: [""]
+        umts_part: [""]
         include:
           - app: lte_sockets
             cell_20mhz: "1"
+          - app: umts_cell
+            umts_part: send
+          - app: umts_cell
+            umts_part: hear
     env:
       LTE_CELL_20MHZ: ${{ matrix.cell_20mhz }}
+      UMTS_CELL_PART: ${{ matrix.umts_part }}
     steps:
       - uses: actions/checkout@v4
-      - name: "Build apps/${{ matrix.app }} (esp32s3)${{ matrix.cell_20mhz && ', 20 MHz cells' }}"
+      - name: "Build apps/${{ matrix.app }} (esp32s3)${{ matrix.cell_20mhz && ', 20 MHz cells' }} ${{ matrix.umts_part }}"
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
@@ -84,3 +90,7 @@ jobs:
         run: sh components/common/nr_l3/host/run.sh
       - name: "5G phone: access and sign-in against the cell's code"
         run: sh components/modem/nr_ue/host/run.sh
+      - name: "3G: cipher, messages, link, phone and cell"
+        run: sh components/common/umts/host/run.sh
+      - name: "3G cell and phone: the apps over a made-up cable"
+        run: sh components/tower/umts/host/run.sh
