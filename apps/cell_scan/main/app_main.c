@@ -32,7 +32,24 @@ static const int32_t all_ranges[][2] = {
 	{1840000, 1880000}, {1930000, 2020000}, {2110000, 2200000}, {2350000, 2360000}, {2620000, 2690000},
 };
 
-static int32_t mhz_to_khz(const char *s) { return (int32_t)lroundf(strtof(s, NULL) * 10.0f) * 100; }
+/* A MHz argument into the 100 kHz raster; false on non-numeric, NaN/Inf or out-of-range input. */
+static bool parse_khz(const char *s, int32_t *khz)
+{
+	char *end;
+	const float v = strtof(s, &end);
+	if (end == s || *end || !isfinite(v) || v < 0.0f || v > 6000.0f) return false;
+	*khz = (int32_t)lroundf(v * 10.0f) * 100;
+	return true;
+}
+
+static bool parse_long(const char *s, long lo, long hi, long *out)
+{
+	char *end;
+	const long v = strtol(s, &end, 10);
+	if (end == s || *end || v < lo || v > hi) return false;
+	*out = v;
+	return true;
+}
 
 /* After a scan: the crystal measured again on the strongest cell; stored when new or off by more than the tolerance
  * (cells drift a little). Flash is written here, with the radio idle. */
@@ -41,10 +58,14 @@ static void calibrate(void)
 	enum { tolerance_ppb = 1000 };
 	int32_t ppb, stored;
 	int which;
-	if (scan_xtal_measure(g_cells, g_n, &ppb, &which) != 0) return;
+	if (scan_xtal_measure(g_cells, g_n, &ppb, &which) != 0) {
+		P("crystal: not measured (no cell with a precise CRS offset)\n");
+		return;
+	}
 	if (labs(ppb) > SCAN_XTAL_MAX_PPB) {
 		P("crystal: %ld ppb is beyond +-%d ppm: not used (check the board, or scan with `ppb` set near it)\n",
 		  (long)ppb, SCAN_XTAL_MAX_PPB / 1000);
+		(void)esp_sdr_set_freq_corr_ppb(0);
 		return;
 	}
 	const bool have = board_xtal_load(&stored) == 0;
@@ -68,24 +89,25 @@ static void cmd_scan(char **w, int n)
 	const int32_t (*ranges)[2] = all_ranges;
 	int count = sizeof(all_ranges) / sizeof(all_ranges[0]);
 	if (n == 3) {
-		r[0][0] = mhz_to_khz(w[1]);
-		r[0][1] = mhz_to_khz(w[2]);
+		if (!parse_khz(w[1], &r[0][0]) || !parse_khz(w[2], &r[0][1]) || r[0][0] > r[0][1]) {
+			P("scan: give two frequencies in MHz, e.g. scan 2110 2170\n");
+			return;
+		}
 		ranges = (const int32_t (*)[2])r, count = 1;
 	} else if (n == 2) {
-		const int band = atoi(w[1]);
-		r[0][0] = r[0][1] = 0;
-		for (int32_t k = 1840000; k <= 2780000; k += 100)
-			if (scan_band(k) == band) {
-				if (!r[0][0]) r[0][0] = k;
-				r[0][1] = k;
-			}
-		if (!r[0][0]) {
-			P("scan: band %d is not an FDD band this radio reaches\n", band);
+		long band;
+		if (!parse_long(w[1], 1, 999, &band) || scan_band_range((int)band, &r[0][0], &r[0][1]) != 0) {
+			P("scan: band %s is not an FDD band this radio reaches\n", w[1]);
 			return;
 		}
 		ranges = (const int32_t (*)[2])r, count = 1;
 	}
-	g_n = scan_run(ranges, count, 100, g_stored ? 3 : CS_SHIFTS_WIDE, g_cells, SCAN_CELLS_MAX);
+	int shifts = g_stored ? 3 : CS_SHIFTS_WIDE;
+	g_n = scan_run(ranges, count, 100, shifts, g_cells, SCAN_CELLS_MAX);
+	if (g_n == 0 && g_stored) { /* a stale or wrong stored crystal can hide every cell in the narrow search */
+		P("scan: no cell with the stored crystal; retrying with the wide offset search\n");
+		g_n = scan_run(ranges, count, 100, CS_SHIFTS_WIDE, g_cells, SCAN_CELLS_MAX);
+	}
 	scan_print(g_cells, g_n);
 	calibrate();
 }
@@ -95,9 +117,8 @@ static void cmd_xtal(char **w, int n)
 {
 	int32_t ppb;
 	if (n == 3 && !strcmp(w[1], "set")) {
-		char *end;
-		const long v = strtol(w[2], &end, 10);
-		if (*end != '\0' || labs(v) > ESP_SDR_FREQ_CORR_MAX_PPB) {
+		long v;
+		if (!parse_long(w[2], -ESP_SDR_FREQ_CORR_MAX_PPB, ESP_SDR_FREQ_CORR_MAX_PPB, &v)) {
 			P("xtal set: give the correction in ppb, within +-%d\n", ESP_SDR_FREQ_CORR_MAX_PPB);
 			return;
 		}
@@ -110,18 +131,6 @@ static void cmd_xtal(char **w, int n)
 		g_stored = false;
 		(void)esp_sdr_set_freq_corr_ppb(0); /* a wrong value typed by hand must not spoil the next scan */
 		P("xtal: %s\n", board_xtal_clear() == 0 ? "cleared; the next scan measures it again" : "clear failed");
-	} else if (n == 3 && !strcmp(w[1], "set")) {
-		char *end;
-		const long v = strtol(w[2], &end, 10);
-		if (end == w[2] || *end || v < -ESP_SDR_FREQ_CORR_MAX_PPB || v > ESP_SDR_FREQ_CORR_MAX_PPB) {
-			P("xtal: give a whole number within +-%d ppb\n", ESP_SDR_FREQ_CORR_MAX_PPB);
-		} else if (board_xtal_store((int32_t)v) != 0) {
-			P("xtal: NOT stored (NVS error)\n");
-		} else {
-			g_stored = true;
-			(void)esp_sdr_set_freq_corr_ppb((int32_t)v);
-			P("xtal: %ld ppb (stored)\n", v);
-		}
 	} else if (n == 1) {
 		if (board_xtal_load(&ppb) == 0)
 			P("xtal: %ld ppb (stored)\n", (long)ppb);
@@ -135,8 +144,21 @@ static void cmd_xtal(char **w, int n)
 /* nr | nr <band> | nr <MHz> */
 static void cmd_nr(char **w, int n)
 {
-	const float v = n == 2 ? strtof(w[1], NULL) : 0.0f;
-	nr_scan(v < 1000.0f ? (int)v : 0, v < 1000.0f ? 0 : (int32_t)lroundf(v * 1000.0f), g_stored);
+	if (n == 2) {
+		long band;
+		if (parse_long(w[1], 1, 999, &band)) {
+			nr_scan((int)band, 0, g_stored);
+			return;
+		}
+		int32_t khz;
+		if (!parse_khz(w[1], &khz)) {
+			P("nr: give a band number or an SSB frequency in MHz, e.g. nr 1 or nr 2140\n");
+			return;
+		}
+		nr_scan(0, khz, g_stored);
+		return;
+	}
+	nr_scan(0, 0, g_stored);
 }
 
 /* The commands that need the radio or the scan buffers (scan_init). */
@@ -153,21 +175,47 @@ static bool run(char **w, int n)
 		return true;
 	}
 	if (!strcmp(w[0], "scan") && n <= 3) cmd_scan(w, n);
-	else if (!strcmp(w[0], "lock") && (n == 2 || n == 3))
-		scan_lock(mhz_to_khz(w[1]), n == 3 ? atoi(w[2]) : -1, g_stored ? 3 : CS_SHIFTS_WIDE);
+	else if (!strcmp(w[0], "lock") && (n == 2 || n == 3)) {
+		int32_t khz;
+		long pci = -1;
+		if (!parse_khz(w[1], &khz) || (n == 3 && !parse_long(w[2], 0, 503, &pci))) {
+			P("lock: give a frequency in MHz and an optional PCI 0..503, e.g. lock 2140 37\n");
+			return true;
+		}
+		scan_lock(khz, (int)pci, g_stored ? 3 : CS_SHIFTS_WIDE);
+	}
 	else if (!strcmp(w[0], "nr") && n <= 2) cmd_nr(w, n);
 	else if (!strcmp(w[0], "xtal")) cmd_xtal(w, n);
 	else if (!strcmp(w[0], "selftest")) scan_selftest();
 	else if (!strcmp(w[0], "diag") && n == 2) { /* one raster point, every step printed; the crystal is not stored */
-		const int32_t k = mhz_to_khz(w[1]), r[1][2] = {{k, k}};
+		int32_t k;
+		if (!parse_khz(w[1], &k)) {
+			P("diag: give a frequency in MHz, e.g. diag 2140\n");
+			return true;
+		}
+		const int32_t r[1][2] = {{k, k}};
 		scan_diag = 1;
 		P("diag: ppb %ld\n", (long)esp_sdr_get_freq_corr_ppb());
 		g_n = scan_run(r, 1, 100, CS_SHIFTS_WIDE, g_cells, SCAN_CELLS_MAX);
 		scan_diag = 0;
 		scan_print(g_cells, g_n);
 	}
-	else if (!strcmp(w[0], "gain") && n == 2) P("gain %s: %d\n", w[1], esp_sdr_rx_set_gain(atoi(w[1])));
-	else if (!strcmp(w[0], "ppb") && n == 2) P("ppb %s: %d\n", w[1], esp_sdr_set_freq_corr_ppb(atoi(w[1])));
+	else if (!strcmp(w[0], "gain") && n == 2) {
+		long v;
+		if (!parse_long(w[1], ESP_SDR_RX_GAIN_AUTO, 1000, &v)) {
+			P("gain: give an index into the radio's gain table, or -1 for AGC\n");
+			return true;
+		}
+		P("gain %s: %d\n", w[1], esp_sdr_rx_set_gain((int)v));
+	}
+	else if (!strcmp(w[0], "ppb") && n == 2) {
+		long v;
+		if (!parse_long(w[1], -ESP_SDR_FREQ_CORR_MAX_PPB, ESP_SDR_FREQ_CORR_MAX_PPB, &v)) {
+			P("ppb: give a correction in ppb, within +-%d\n", ESP_SDR_FREQ_CORR_MAX_PPB);
+			return true;
+		}
+		P("ppb %s: %d\n", w[1], esp_sdr_set_freq_corr_ppb((int)v));
+	}
 	else if (!strcmp(w[0], "heap"))
 		P("heap int_free=%u int_min=%u int_largest=%u psram_free=%u stack_unused=%u\n",
 		  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -186,17 +234,16 @@ static void scan_task(void *arg)
 {
 	(void)arg;
 	P("cell_scan %s idf %s reset=%d (receive only)\n", build_stamp, IDF_VER, (int)esp_reset_reason());
-	/* Reserve the 27 KB PUSCH/MIB arena now, on the fresh heap: the S3's internal DRAM fragments after
-	 * esp_sdr_init() and the arena's lazy init (first MIB decode) would then fail to find a contiguous block. */
-	if (pusch_arena_init() != 0) P("cell_scan: MIB arena reserve failed\n");
 	int32_t ppb = 0;
 	g_stored = board_xtal_load(&ppb) == 0;
-	/* The decoders' 27 KB work arena first, while the internal heap is still in one piece. */
+	/* Reserve the 27 KB PUSCH/MIB arena now, on the fresh heap: the S3's internal DRAM fragments after
+	 * esp_sdr_init() and the arena's lazy init (first MIB decode) would then fail to find a contiguous block. */
 	int rc = pusch_arena_init();
+	if (rc != 0) P("cell_scan: MIB arena reserve failed\n");
 	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
 	if (rc == 0) rc = esp_sdr_init();
 	if (rc == 0) rc = esp_sdr_rx_set_lpf(0);
-	if (rc == 0) rc = esp_sdr_rx_set_gain(40);
+	if (rc == 0) rc = esp_sdr_rx_set_gain(75); /* 40 misses weak cells on a PCB antenna; with a strong or cabled cell use `gain 40` */
 	if (rc == 0) rc = scan_init(NULL);
 	g_start_rc = rc;
 	if (rc != 0) P("cell_scan: start failed (%d)\n", rc);

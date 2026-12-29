@@ -150,20 +150,35 @@ void nr_scan(int band, int32_t khz, bool xtal_known)
 	const int64_t start = esp_timer_get_time();
 	const int shifts = !xtal_known ? 6 : khz ? 1 : 0;	/* +-51, +-11.7 (two boards that warm up drift 10 apart) or +-3.9 kHz; 30 kHz subcarriers: x 2 */
 	int points = 0, done = 0;
+	bool stopped = false, band_known = false;
 	g_n = 0;
 	if (!xtal_known) P("nr: the crystal is not measured yet: 10 x slower than after a `scan` that finds an LTE cell\n");
+	if (band) {
+		for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) band_known |= bands[i].band == band;
+		if (!band_known) {
+			P("nr: band %d is not a 5G band this radio reaches\n", band);
+			return;
+		}
+	}
+	while (sdr_console_getc() >= 0) { /* what is left of the command line */
+	}
 	pss_refs(true);
-	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
+	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]) && !stopped; i++) {
 		const int u = bands[i].u;
 		int g = bands[i].first;
 		if (band ? bands[i].band != band : khz ? labs(gscn_khz(g) - khz) > 200000 : bands[i].band == 1) continue;
 		if (khz && (done & u)) continue;	/* in a band above already */
-		while (g <= bands[i].last) {
+		while (g <= bands[i].last && !stopped) {
+			if (sdr_console_getc() >= 0) {
+				P("nr: stopped (key pressed)\n");
+				stopped = true;
+				break;
+			}
 			int32_t p[3 * groups];
 			int n = 0;
 			for (; g <= bands[i].last && n < 3 * groups; g += bands[i].step) {
 				const int32_t f = gscn_khz(g);
-				if (khz && labs(f - khz) > 50) continue;
+				if (khz && labs(f - khz) > 200) continue; /* a whole-MHz request can be up to 150 kHz from a GSCN */
 				if (n && f - p[0] >= 1200 * groups - 100) break;
 				p[n++] = f;
 			}
@@ -182,7 +197,7 @@ void nr_scan(int band, int32_t khz, bool xtal_known)
 					continue;
 				nhits = search(&b, t0, lo, p, n, u, shifts, hits, nhits);
 			}
-			for (int k = 0; k < nhits; k++) decode(&hits[k], bands[i].band, u);
+			for (int k = 0; k < nhits && !stopped; k++) decode(&hits[k], bands[i].band, u);
 		}
 	}
 	print();

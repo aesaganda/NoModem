@@ -99,6 +99,7 @@ static bool payload(uint8_t *c, int half, struct nr_cell *out)
 	for (int i = 0, sfn = 0, other = 14; i < 32; i++)
 		a[i] = c[g[(i >= 1 && i <= 6) || (i >= 24 && i <= 27) ? sfn++ : i == 28 ? 10 : i > 28 ? i - 18 : other++]];
 	if (a[0] || (half >= 0 && a[28] != half)) return false;	/* a[0]: not a MIB */
+	out->half = half >= 0 ? half : a[28];			/* 30 kHz SSB (lmax 8) carries the half frame in the MIB */
 	out->sfn = (int)(bits(a + 1, 6) << 4 | bits(a + 24, 4));
 	out->scs = a[7] ? 30 : 15;
 	out->kssb = (int)(a[29] << 4 | bits(a + 8, 4));
@@ -109,8 +110,9 @@ static bool payload(uint8_t *c, int half, struct nr_cell *out)
 	return true;
 }
 
-/* The PBCH of block hypothesis i (the DMRS's 3 bits) on the tones y of symbols 1..3. */
-static bool pbch(const float *y, int i, int lmax, float *llr, struct nr_cell *out)
+/* The PBCH of block hypothesis i (the DMRS's 3 bits) on the tones y of symbols 1..3. pn_data: pbch_e floats
+ * (the scrambling sequence generated once, not two values per tone through a state machine). */
+static bool pbch(const float *y, int i, int lmax, float *llr, float *pn_data, struct nr_cell *out)
 {
 	enum { reach = 16 };	/* tones to either side whose pilots estimate a tone's channel */
 	const int id = out->pci, v = id % 4;
@@ -122,6 +124,7 @@ static bool pbch(const float *y, int i, int lmax, float *llr, struct nr_cell *ou
 	srsran_sequence_state_gen_f(&s, 1.0f, r, 288);
 	srsran_sequence_state_init(&s, (uint32_t)id);
 	srsran_sequence_state_advance(&s, (uint32_t)((i & (lmax - 1)) * pbch_e));
+	srsran_sequence_state_gen_f(&s, 1.0f, pn_data, pbch_e);
 	const float *pn = r;
 	for (int sym = 0, e = 0; sym < 3; sym++, y += 2 * tones) {
 #define PBCH_TONE(k) (sym != 1 || (k) < 48 || (k) >= 192)
@@ -135,18 +138,21 @@ static bool pbch(const float *y, int i, int lmax, float *llr, struct nr_cell *ou
 		}
 		for (int k = 0; k < tones; k++) {
 			if (k % 4 == v || !PBCH_TONE(k)) continue;
-			float re = 0, im = 0, pn2[2];
-			for (int p = 0; p < tones / 4; p++) {
+			float re = 0, im = 0;
+			/* Only pilots within reach: 4p + v in [k - reach, k + reach], p in [0, tones/4). */
+			const int dlo = k - v - reach, dhi = k - v + reach;
+			const int p0 = dlo > 0 ? (dlo + 3) / 4 : 0;
+			int p1 = dhi > 0 ? dhi / 4 : -1;
+			if (p1 >= tones / 4) p1 = tones / 4 - 1;
+			for (int p = p0; p <= p1; p++) {
 				const int far = abs(4 * p + v - k);
-				if (far > reach) continue;
 				const float w = (float)(reach + 4 - far);
 				re += w * h[2 * p];
 				im += w * h[2 * p + 1];
 			}
-			srsran_sequence_state_gen_f(&s, 1.0f, pn2, 2);
 			const float b[2] = {y[2 * k] * re + y[2 * k + 1] * im, y[2 * k + 1] * re - y[2 * k] * im};
 			for (int q = 0; q < 2; q++, e++) {
-				llr[nr_polar_index(e)] += b[q] * pn2[q];
+				llr[nr_polar_index(e)] += b[q] * pn_data[e];
 			}
 		}
 	}
@@ -156,7 +162,6 @@ static bool pbch(const float *y, int i, int lmax, float *llr, struct nr_cell *ou
 	for (int k = 0; k < polar_n; k++) u[k] = (int16_t)fmaxf(fminf(llr[k] * 100.0f * polar_n / (sum + 1e-9f), 3000.0f), -3000.0f);
 	nr_polar_decode(u, pbch_k, c);
 	if (!payload(c, lmax == 4 ? i >> 2 : -1, out)) return false;
-	if (lmax == 4) out->half = i >> 2;
 	return true;
 }
 
@@ -215,9 +220,12 @@ int nr_ssb(const uint32_t *words, int n, int at, int nid2, float hz, int u, floa
 	}
 	if (out->sss < 0.08f || out->sss < 1.3f * second) return 0;
 	for (int s = 0; s < 3; s++) dft(x, t0 + (float)(s + 1) * sym_step, -120, tones, y + 2 * tones * s);
+	/* PBCH the scrambling sequence: after llr's polar_n floats and its 2 * polar_n DMRS area + 288 floats. mem[1]
+	 * has 4096 floats; y + 6 * tones + 2 * polar_n + 288 + 16 + pbch_e = 3632, inside it. */
+	float *pn_data = y + 6 * tones + 2 * polar_n + 288 + 16;
 	for (int i = 0; i < 8 && !out->mib; i++) {
 		out->ssb = i & (lmax - 1);
-		out->mib = pbch(y, i, lmax, y + 6 * tones, out);
+		out->mib = pbch(y, i, lmax, y + 6 * tones, pn_data, out);
 	}
 	return 1 + out->mib;
 }

@@ -2121,43 +2121,23 @@ int esp_sdr_msg4_from_capture(const uint32_t *words, int n, int start, int subfr
 /* 4 ports: SFBC-FSTD (36.211 6.3.4.3), the pairs alternate between ports 0/2 and 1/3 (2 and 3 from symbol 8). Tried
  * when the 2-port demodulation (also right for 1 port) gives no CRC. */
 static bool g_mib_fstd;
-static int mib_decode_once(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib);
-DL_COLD int esp_sdr_mib_decode(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib)
-{
-	g_mib_fstd = false;
-	int ret = mib_decode_once(words, n, start, mib);
-	if (ret == 0) {
-		g_mib_fstd = true;
-		ret = mib_decode_once(words, n, start, mib);
-		if (ret == 1 && mib->ports != 4) {
-			memset(mib, 0, sizeof(*mib));
-			ret = 0;
-		}
-	}
-	return ret;
-}
-#define MIB_DECODE mib_decode_once
-#else
-#define MIB_DECODE esp_sdr_mib_decode
-#endif
 
-DL_COLD int MIB_DECODE(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib)
+/* The 480 PBCH soft symbols of one subframe-0 capture: CRS-interpolated equalized symbols of symbols 7..10, before
+ * descrambling. fstd: the 4-port SFBC-FSTD demodulation instead of the 2-port/1-port one. 0 or -errno. */
+DL_COLD int esp_sdr_mib_soft(const uint32_t *words, int n, int start, float *soft, bool fstd)
 {
-	memset(mib, 0, sizeof(*mib));
 	pusch_arena_reset();
 	cplxf* td = pusch_arena_alloc(sizeof(cplxf) * NFFT);
 	cplxf* hp0 = pusch_arena_alloc(sizeof(cplxf) * NCRS);
 	cplxf* hp1 = pusch_arena_alloc(sizeof(cplxf) * NCRS);
 	cplxf* ref = pusch_arena_alloc(sizeof(cplxf) * NCRS);
 	float* sb = pusch_arena_alloc(sizeof(float) * (2 * MAXPRB + 2 * NCRS + 8));
-	float* soft = pusch_arena_alloc(sizeof(float) * 480);
-	if (!td || !hp0 || !hp1 || !ref || !sb || !soft) return -13;
+	if (!td || !hp0 || !hp1 || !ref || !sb) return -13;
 	int kp[NCRS];
-#if CONFIG_LTE_PHY_ANY_CELL
 	cplxf *hp2 = pusch_arena_alloc(sizeof(cplxf) * NCRS), *hp3 = pusch_arena_alloc(sizeof(cplxf) * NCRS);
 	if (!hp2 || !hp3) return -13;
 	int off2 = 0, off3 = 0;
-	if (g_mib_fstd) {
+	if (fstd) {
 		demod_symbol(words, n, start, 8, td);
 		crs_ref(1, 1, 1, ref, kp, sb);
 		off2 = kp[0];
@@ -2166,7 +2146,6 @@ DL_COLD int MIB_DECODE(const uint32_t* words, int n, int start, struct esp_sdr_m
 		off3 = kp[0];
 		for (int i = 0; i < NCRS; i++) hp3[i] = grid_at(td, kp[i]) * conjf(ref[i]);
 	}
-#endif
 	demod_symbol(words, n, start, 7, td);
 	crs_ref(1, 0, 0, ref, kp, sb);
 	int off0 = kp[0];
@@ -2188,14 +2167,12 @@ DL_COLD int MIB_DECODE(const uint32_t* words, int n, int start, struct esp_sdr_m
 			cplxf r0 = grid_at(td, ka), r1 = grid_at(td, kb);
 			cplxf h0 = 0.5f * (crs_interp(hp0, off0, ka) + crs_interp(hp0, off0, kb));
 			cplxf h1 = 0.5f * (crs_interp(hp1, off1, ka) + crs_interp(hp1, off1, kb));
-#if CONFIG_LTE_PHY_ANY_CELL
-			if (g_mib_fstd && (p / 2) % 2 == 0) {	/* ports 0 and 2 */
+			if (fstd && (p / 2) % 2 == 0) {	/* ports 0 and 2 */
 				h1 = 0.5f * (crs_interp(hp2, off2, ka) + crs_interp(hp2, off2, kb));
-			} else if (g_mib_fstd) {		/* ports 1 and 3 */
+			} else if (fstd) {	/* ports 1 and 3 */
 				h0 = h1;
 				h1 = 0.5f * (crs_interp(hp3, off3, ka) + crs_interp(hp3, off3, kb));
 			}
-#endif
 			float nn = crealf(h0 * conjf(h0) + h1 * conjf(h1)) + 1e-9f;
 			cplxf d0 = (conjf(h0) * r0 + h1 * conjf(r1)) / nn;
 			cplxf d1 = (conjf(h0) * r1 - h1 * conjf(r0)) / nn;
@@ -2205,61 +2182,100 @@ DL_COLD int MIB_DECODE(const uint32_t* words, int n, int start, struct esp_sdr_m
 			}
 		}
 	}
-	if (m != 480) return -21;
-	/* FFT buffers done: move soft to the arena start and decode from there */
+	return m != 480 ? -21 : 0;
+}
+
+/* Decode soft PBCH symbols of nframes consecutive subframe-0 captures (oldest first, 1..4 frames of one 40 ms
+ * TTI): for each SFN-mod-4 phase hypothesis the frames are descrambled with their segment, the 120 rate-matched
+ * soft bits are accumulated over all frames, and one Viterbi/CRC runs per phase. Four frames add up to 6 dB.
+ * mib->sfn is the first frame's SFN. 1 (CRC agreed) or 0. */
+DL_COLD int esp_sdr_mib_combine(const float *frames, int nframes, struct esp_sdr_mib *mib)
+{
+	memset(mib, 0, sizeof(*mib));
+	if (nframes < 1 || nframes > 4) return 0;
 	pusch_arena_reset();
-	float* soft2 = pusch_arena_alloc(sizeof(float) * 480);
-	if (soft2 != soft) memmove(soft2, soft, sizeof(float) * 480);
-	soft = soft2;
 	float* seq = pusch_arena_alloc(sizeof(float) * 480);
 	float* acc = pusch_arena_alloc(sizeof(float) * 120);
 	float* pm = pusch_arena_alloc(sizeof(float) * 64);
 	uint64_t* tb = pusch_arena_alloc(sizeof(uint64_t) * 3 * 40);
-	if (!seq || !acc || !pm || !tb) return -13;
+	if (!seq || !acc || !pm || !tb) return 0;
 	srsran_sequence_state_t st;
 	srsran_sequence_state_init(&st, PCI);
 	int wmap[120], nw = 0;
 	for (int j = 0; j < 3; j++) {
 		for (int col = 0; col < 32; col++) {
 			for (int row = 0; row < 2; row++) {
-				int idx = row * 32 + CONV_PERM[col] - 24;   /* 24 dummies first */
+				int idx = row * 32 + CONV_PERM[col] - 24;	/* 24 dummies first */
 				if (idx >= 0) wmap[nw++] = 3 * idx + j;
 			}
 		}
 	}
 	float llr[120];
 	uint8_t bits[40];
-	for (int seg = 0; seg < 4; seg++) {
-		srsran_sequence_state_gen_f(&st, 1.0f, seq, 480);       /* segment seg of the 1920 */
+	static const unsigned mask[3] = {0x0000u, 0xFFFFu, 0x5555u};
+	static const int ports[3] = {1, 2, 4};
+	for (int phase = 0; phase < 4; phase++) {
 		for (int i = 0; i < 120; i++) acc[i] = 0;
-		for (int e = 0; e < 480; e++) acc[e % 120] += soft[e] * seq[e];
+		for (int f = 0; f < nframes; f++) {
+			const int seg = (phase + f) & 3;
+			srsran_sequence_state_init(&st, PCI);
+			for (int s = 0; s <= seg; s++) srsran_sequence_state_gen_f(&st, 1.0f, seq, 480);
+			const float *soft = frames + 480 * f;
+			for (int e = 0; e < 480; e++) acc[e % 120] += soft[e] * seq[e];
+		}
 		for (int i = 0; i < 120; i++) llr[wmap[i]] = acc[i];
 		(void)tb_viterbi(llr, 40, bits, tb, false, NULL);
 		unsigned crc = dl_crc16(bits, 24);
 		unsigned rx = 0;
 		for (int i = 0; i < 16; i++) rx = (rx << 1) | bits[24 + i];
-		static const unsigned mask[3] = {0x0000u, 0xFFFFu, 0x5555u};
-		static const int ports[3] = {1, 2, 4};
 		for (int q = 0; q < 3; q++) {
-			if ((crc ^ mask[q]) == rx) {
-				unsigned v = 0;
-				for (int i = 0; i < 24; i++) v = (v << 1) | bits[i];
-				int degenerate = (v == 0);
-				if (degenerate) continue;
-				static const int bw[6] = {6, 15, 25, 50, 75, 100};
-				int b3 = (int)(v >> 21) & 7;
-				mib->nprb = b3 < 6 ? bw[b3] : -1;
-				mib->phich_ext = (int)(v >> 20) & 1;
-				mib->phich_res = (int)(v >> 18) & 3;
-				mib->sfn = (int)(((v >> 10) & 0xFF) << 2) | seg;
-				mib->ports = ports[q];
-				mib->ok = 1;
-				return 1;
-			}
+			if ((crc ^ mask[q]) != rx) continue;
+			unsigned v = 0;
+			for (int i = 0; i < 24; i++) v = (v << 1) | bits[i];
+			if (v == 0) continue;	/* degenerate: all-zero payload is not a MIB */
+			static const int bw[6] = {6, 15, 25, 50, 75, 100};
+			int b3 = (int)(v >> 21) & 7;
+			mib->nprb = b3 < 6 ? bw[b3] : -1;
+			mib->phich_ext = (int)(v >> 20) & 1;
+			mib->phich_res = (int)(v >> 18) & 3;
+			mib->sfn = (int)(((v >> 10) & 0xFF) << 2) | phase;
+			mib->ports = ports[q];
+			mib->frames = nframes;
+			mib->ok = 1;
+			return 1;
 		}
 	}
 	return 0;
 }
+
+/* One subframe: 2-port/1-port demodulation (or 4-port FSTD when g_mib_fstd), then the phase decode. The soft
+ * buffer is static like the decoder's other globals (one radio decode at a time) to keep it off the caller's stack. */
+static int mib_decode_once(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib)
+{
+	static float soft[480];
+	const int rc = esp_sdr_mib_soft(words, n, start, soft, g_mib_fstd);
+	if (rc != 0) return rc;
+	return esp_sdr_mib_combine(soft, 1, mib);
+}
+
+DL_COLD int esp_sdr_mib_decode(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib)
+{
+	g_mib_fstd = false;
+	int ret = mib_decode_once(words, n, start, mib);
+	if (ret == 0) {
+		g_mib_fstd = true;
+		ret = mib_decode_once(words, n, start, mib);
+		if (ret == 1 && mib->ports != 4) {
+			memset(mib, 0, sizeof(*mib));
+			ret = 0;
+		}
+	}
+	return ret;
+}
+#define MIB_DECODE mib_decode_once
+#else
+#define MIB_DECODE esp_sdr_mib_decode
+#endif
 
 /* C-RNTI DCI 1A/2 and TM4 PDSCH: shares the static helpers above. */
 #define DL_RAR_INTERNAL 1

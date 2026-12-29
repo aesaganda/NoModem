@@ -48,5 +48,22 @@ int main(void)
 	assert(scan_keep(v, n, 6, &late) == 6);
 	for (int i = 0; i < 6; i++) assert(v[i].pci != late.pci);
 	assert(scan_keep(NULL, 0, 0, &late) == 0);
+
+	/* Occupied-band skip: a 10 MHz cell (50 PRB) at 2140.0 with a +20 kHz offset covers 2135.72..2144.28 MHz
+	 * minus the 200 kHz guard -> raster points within 4.3 MHz of its centre are skipped. */
+	struct cell one = {.khz = 2140000, .nprb = 50, .layout = CS_FDD_NORMAL, .cfo_hz = 20000.0f};
+	assert(scan_inside_band(&one, 1, 2140000));
+	assert(scan_inside_band(&one, 1, 2135800)); /* 2135.8 MHz: 4.28 MHz below centre */
+	assert(!scan_inside_band(&one, 1, 2135700)); /* 2135.7 MHz: outside */
+	assert(!scan_inside_band(&one, 1, 2144400) && scan_inside_band(&one, 1, 2144300));
+	/* No MIB, TDD or extended CP cells do not reserve a band; 6 PRB (1.08 MHz) reserves 340 kHz either side. */
+	struct cell no = {.khz = 2140000, .nprb = 0, .layout = CS_FDD_NORMAL};
+	assert(!scan_inside_band(&no, 1, 2140000));
+	no.nprb = 50, no.layout = CS_TDD_NORMAL;
+	assert(!scan_inside_band(&no, 1, 2140000));
+	no.layout = CS_FDD_EXT;
+	assert(!scan_inside_band(&no, 1, 2140000));
+	no.layout = CS_FDD_NORMAL, no.nprb = 6, no.cfo_hz = 0;
+	assert(scan_inside_band(&no, 1, 2140000) && !scan_inside_band(&no, 1, 2139500));
 	puts("candidate priority passed");
 }

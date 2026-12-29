@@ -10,7 +10,7 @@ antenna and a PC are enough.
 | SIB1 details for 20 MHz cells | Done with lte20's decoders; their work memory goes to PSRAM (boards without PSRAM: not enough internal RAM yet) | |
 | SIB1 details for 5 MHz cells (and 3 / 1.4 MHz) | 15 MHz done (lte20 at 75 PRB); today `details: 10, 15 and 20 MHz cells only for now`; the any-cell tables already cover 6-100 PRB | good first issue |
 | SIB1 for 1-port cells | 2- and 4-port cells (SFBC-FSTD) done; 1-port cells show `details: 2- and 4-port cells only for now` | good first issue |
-| Weak cells: MIB over several frames | One frame today: cells below about -4 dB SNR show `no MIB (weak?)` | |
+| Weak cells: MIB over several frames | Done in the scanner: up to 4 frames of the 40 ms PBCH TTI are combined as soft symbols (+3..6 dB; on the host at -12 dB 8/8 four-frame groups decode, where 1/8 single-frame groups did) | |
 | TDD cells | Found and named today (`TDD: not supported`); MIB/SIB1 need the TDD subframe layout | |
 | Extended cyclic prefix | Rare; detection is weak today and there are no details | |
 | 5G NR: SIB1 and the operator name | `nr` finds 5G cells and reads the MIB today (new, little tested). The 5G phone (`apps/nr_phone`) reads SIB1 already; the scanner does not use that code yet | |

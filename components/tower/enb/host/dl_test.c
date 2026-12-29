@@ -171,6 +171,58 @@ static void test_rar(void)
 	printf("RAR: %d cases, another RAPID's not taken\n", count);
 }
 
+
+/* Multi-frame PBCH: four consecutive frames of one 40 ms TTI combined as soft symbols (+6 dB) decode at an SNR
+ * where single frames fail; the first frame's SFN and the 2-frame combine are checked too. */
+static void test_mib_combine(void)
+{
+	static uint8_t nib[ENB_SF_OUT];
+	static float gf[2 * ENB_FFT];
+	static float s2[4 * 480], s4[4 * 480];
+	struct enb_beacon c = enb_beacon_ctx(&cell, 0, NULL, gf);
+	float pk;
+	const double snr_save = snr_db;
+	int single = 0, single_all = 0, combined = 0, two = 0, bad = 0;
+	const int nseed = 8;
+	snr_db = -12.0;
+	for (int t = 0; t < nseed; t++) {
+		const int base = 4 * (10 + 10 * t); /* a 40 ms TTI start, SFN <= 1023 */
+		int frame_ok = 0;
+		for (int i = 0; i < 4; i++) {
+			seed = (unsigned)(1 + t * 13 + i);
+			c.sfn = base + i;
+			if (enb_build_window_cb(&cell, 0, 0, ENB_SF_OUT, enb_beacon_provider, &c, 0.0f, &pk, NULL) != 0) {
+				bad++;
+				continue;
+			}
+			store(0, enb_beacon_provider, &c, 7.0f / pk, nib);
+			unstore(nib, (float)cell.peak);
+			lte_scan_capture();
+			struct esp_sdr_mib m;
+			if (esp_sdr_mib_decode(words, RX_WORDS, START, &m) == 1 && m.sfn == base + i) single++, frame_ok++;
+			if (esp_sdr_mib_soft(words, RX_WORDS, START, s2 + 480 * i, false) != 0 ||
+			    esp_sdr_mib_soft(words, RX_WORDS, START, s4 + 480 * i, true) != 0)
+				bad++;
+		}
+		single_all += frame_ok == 4;
+		struct esp_sdr_mib m;
+		if (esp_sdr_mib_combine(s2, 2, &m) == 1 && m.sfn == base && m.frames == 2) two++;
+		int rc = esp_sdr_mib_combine(s2, 4, &m);
+		if (rc != 1) rc = esp_sdr_mib_combine(s4, 4, &m);
+		if (rc == 1) {
+			if (m.sfn == base && m.nprb == 50 && m.ports == 2 && m.frames == 4 && m.ok == 1) combined++;
+			else bad++;
+		}
+	}
+	snr_db = snr_save;
+	CHECK(bad == 0, "combine build/parse errors: %d", bad);
+	CHECK(combined == nseed, "4-frame combine decoded %d of %d", combined, nseed);
+	CHECK(combined >= single_all, "combine %d worse than single-frame %d", combined, single_all);
+	CHECK(two > 0, "2-frame combine decoded none");
+	printf("PBCH combine at -12 dB: single frames %d/%d (%d/%d groups all 4), 2-frame %d/%d, 4-frame %d/%d\n", single,
+	       4 * nseed, single_all, nseed, two, nseed, combined, nseed);
+}
+
 int main(void)
 {
 	if (rx_init() != 0) return 2;
@@ -179,6 +231,7 @@ int main(void)
 	test_fill();
 	test_pbch();
 	test_rar();
+	test_mib_combine();
 	printf("DL: %s (%d checks failed)\n", fails ? "FAIL" : "PASS", fails);
 	return fails != 0;
 }

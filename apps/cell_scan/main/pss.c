@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* PSS search (36.211 6.11.1.1) at 1 MS/s: the three roots against a decimated burst at every lag over +-53.7 kHz,
+/* PSS search (36.211 6.11.1.1) at 1 MS/s: the three roots against a decimated burst at every lag over +-68.3 kHz,
  * as FFT correlations (the offsets: the reference spectrum moved by 5 bins, 4.88 kHz); then a direct refinement at
  * the winner (block phases: the offset to tens of Hz). Plain C: the same file runs in the PC test. */
 #include <math.h>
@@ -139,6 +139,22 @@ int cs_decimate_by(const uint32_t *words, int n, int d, int phase, float *out)
 	return count;
 }
 
+/* Bounded Newton reciprocal: 3 steps give ~1e-7 relative error for positive normal floats, with no __divsf3 call
+ * in the per-lag loop (the host and the S3 both lack a single-cycle divider). */
+static inline float inv_fast(float x)
+{
+	union {
+		float f;
+		uint32_t i;
+	} u = {.f = x};
+	u.i = 0x7EF311C3U - u.i;
+	float r = u.f;
+	r *= 2.0f - x * r;
+	r *= 2.0f - x * r;
+	r *= 2.0f - x * r;
+	return r;
+}
+
 void pss_search_at(const float *x, int n, int center, int step, int shifts, struct pss_hit *hit)
 {
 	memset(hit, 0, sizeof(*hit));
@@ -159,7 +175,7 @@ void pss_search_at(const float *x, int n, int center, int step, int shifts, stru
 	for (int l = 0; l < lags; l++) {
 		const float *e = x + 2 * (l + g_len - 1);
 		energy += e[0] * e[0] + e[1] * e[1];
-		inv_e[l] = energy > quiet ? 1.0f / energy : 0.0f;
+		inv_e[l] = energy > quiet ? inv_fast(energy) : 0.0f;
 		energy -= x[2 * l] * x[2 * l] + x[2 * l + 1] * x[2 * l + 1];
 	}
 	memset(lagmax, 0, sizeof(float) * lags);
@@ -213,20 +229,27 @@ void pss_search_at(const float *x, int n, int center, int step, int shifts, stru
 /* The 4 block sums of x[lag..] against reference r turned by cfo. */
 static float block_sums(const float *x, int nid2, float cfo, float s[nblk][2])
 {
-	float energy = 0;
-	for (int b = 0; b < nblk; b++) {
-		float re = 0, im = 0;
-		for (int m = b * g_len / nblk; m < (b + 1) * g_len / nblk; m++) {
-			const float a = two_pi * cfo * (float)m / g_fs, c = cosf(a), sn = sinf(a);
-			const float pr = g_ref[nid2][m][0] * c - g_ref[nid2][m][1] * sn;
-			const float pi = g_ref[nid2][m][0] * sn + g_ref[nid2][m][1] * c;
-			const float xr = x[2 * m], xi = x[2 * m + 1];
-			re += xr * pr + xi * pi; /* x conj(p) */
-			im += xi * pr - xr * pi;
-			energy += xr * xr + xi * xi;
+	float energy = 0, re = 0, im = 0;
+	const float step = two_pi * cfo / g_fs;
+	const float sr = cosf(step), si = sinf(step);
+	float c = 1.0f, sn = 0.0f;
+	int b = 0;
+	for (int m = 0; m < g_len; m++) {
+		const float pr = g_ref[nid2][m][0] * c - g_ref[nid2][m][1] * sn;
+		const float pi = g_ref[nid2][m][0] * sn + g_ref[nid2][m][1] * c;
+		const float xr = x[2 * m], xi = x[2 * m + 1];
+		re += xr * pr + xi * pi; /* x conj(p) */
+		im += xi * pr - xr * pi;
+		energy += xr * xr + xi * xi;
+		const float nc = c * sr - sn * si;
+		sn = c * si + sn * sr;
+		c = nc;
+		if (m + 1 == (b + 1) * g_len / nblk) {
+			s[b][0] = re;
+			s[b][1] = im;
+			re = im = 0;
+			b++;
 		}
-		s[b][0] = re;
-		s[b][1] = im;
 	}
 	return energy;
 }

@@ -129,8 +129,13 @@ int esp_sdr_rar_parse(const uint8_t *pdu, size_t len, struct esp_sdr_rar *rars, 
 /* A response may contain a backoff indicator without a RAPID. */
 int esp_sdr_rar_parse_with_backoff(const uint8_t *pdu, size_t len, struct esp_sdr_rar *rars,
 				   size_t capacity, unsigned *backoff_ms);
-struct esp_sdr_mib { int ok, nprb, phich_ext, phich_res, sfn, ports; };
+struct esp_sdr_mib { int ok, nprb, phich_ext, phich_res, sfn, ports, frames; };
 int esp_sdr_mib_decode(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib);
+/* PBCH soft symbols of one subframe-0 capture (480 floats) and multi-frame combining over up to four consecutive
+ * frames of one 40 ms TTI (oldest first; soft: nframes x 480). fstd: 4-port SFBC-FSTD demodulation.
+ * mib->sfn is the first frame's SFN, mib->frames the frames combined. 0 / -errno; combine: 1 or 0. */
+int esp_sdr_mib_soft(const uint32_t *words, int n, int start, float *soft, bool fstd);
+int esp_sdr_mib_combine(const float *soft, int nframes, struct esp_sdr_mib *mib);
 struct esp_sdr_sib1_cell {
 	int mcc, mnc, mnc_digits, nplmn, barred;
 	unsigned si_period_frames, si_window_ms, si_value_tag, band;

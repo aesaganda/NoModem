@@ -40,7 +40,7 @@ gives you.
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |
 | `diag <MHz>` | One raster point with every step of the search printed (the crystal value is not stored) |
 | `ppb <value>` | Sets the crystal correction (ppb, positive when the board's clock runs high) until the next reset, without storing it: for a board whose cells never give a MIB. A steady `lock` offset of +46.9 kHz at 2137.5 MHz is `ppb -21941` |
-| `gain <index>` | Fixed receive gain, an index into the radio's gain table, not dB (the start sets 40; `-1` hands it to the radio's AGC) |
+| `gain <index>` | Fixed receive gain, an index into the radio's gain table, not dB (the start sets 75, for weak cells on a PCB antenna; use `gain 40` for strong or cabled ones; `-1` hands it to the radio's AGC) |
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 
 **The table:** frequency, band, cell number (PCI), FDD or TDD, width and antenna ports (from the cell's MIB),
@@ -53,13 +53,19 @@ A very strong cell (for example one cabled to the board) also reaches the radio 
 frequency, because the 16 MS/s capture folds them onto each other. The scanner re-checks every cell it finds with a
 40 MS/s capture, where such copies land elsewhere, and lists only the real one.
 
+Once a cell has a decoded MIB, the scan skips raster points inside its occupied bandwidth (PRB × 180 kHz, 200 kHz
+guard): no other carrier can be centred there, so this speeds up scans of occupied bands. The closing `scan:` line
+reports the points skipped for this reason and the points the radio could not tune. The host tests for the scanner
+(policy, SIB1 parser, PSS/SSS search) run without a board: `apps/cell_scan/tests/run.sh`.
+
 > **Privacy:** a scan tells where you are. The cell identity, TAC and operator together point to the towers near
 > you. Hide them before you post a scan (the issue template reminds you).
 
 **Crystal:** each scan measures the board's crystal on the strongest cell it decoded, and stores the value in the
 board's flash (NVS) when it is new or moved by more than 1 ppm. The connecting firmwares use it automatically
 (below, "Crystal correction"). Flashing another firmware keeps it; erasing the whole flash removes it. A scan
-starts with a ±50 kHz search (any board), then narrows to ±15 kHz once the crystal is known.
+starts with a ±68 kHz search (any board, enough for 25 ppm at 2.69 GHz), then narrows to ±15 kHz once the crystal
+is known. If a stored crystal finds no cell, the scan retries once with the wide search.
 
 ## With a lab
 

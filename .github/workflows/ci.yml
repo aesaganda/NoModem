@@ -44,11 +44,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc-multilib tshark python3-cryptography
-      - name: "cell_scan: candidate priority (scan_keep)"
-        working-directory: apps/cell_scan
+      - name: "cell_scan: host tests (candidates, SIB1 parser, phase scheduler, PSS/SSS search)"
         run: |
-          cc -std=c11 -Wall -Wextra -Imain -I../../components/common/esp_sdr/include tests/candidates_test.c -o "$RUNNER_TEMP/candidates"
-          "$RUNNER_TEMP/candidates"
+          apps/cell_scan/tests/run.sh
+          SAN=1 apps/cell_scan/tests/run.sh
       - name: "lte_phy: any-cell PDCCH REG tables vs srsRAN (cell_regs)"
         run: |
           mkdir -p "$RUNNER_TEMP/sdk" && : > "$RUNNER_TEMP/sdk/sdkconfig.h"

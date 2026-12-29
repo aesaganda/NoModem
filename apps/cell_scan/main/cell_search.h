@@ -40,9 +40,9 @@ int cs_decimate_by(const uint32_t *words, int n, int d, int phase, float *out); 
 #define cs_decimate(words, n, phase, out) cs_decimate_by(words, n, CS_DEC, phase, out)
 /* The best PSS metric of root nid2 at offset cfo_hz over all positions of x (1 MS/s). */
 float cs_pss_peak(const float *x, int n, int nid2, float cfo_hz);
-/* Every lag of n (<= 1024) samples, all roots, offsets up to +-shifts x 4.88 kHz (CS_SHIFTS_WIDE: +-53.7 kHz);
- * _at: offsets center + s x step in FFT bins. */
-#define CS_SHIFTS_WIDE 11
+/* Every lag of n (<= 1024) samples, all roots, offsets up to +-shifts x 4.88 kHz (CS_SHIFTS_WIDE: +-68.3 kHz,
+ * covers SCAN_XTAL_MAX_PPB = 25 ppm at 2.69 GHz, which is 67 kHz); _at: offsets center + s x step in FFT bins. */
+#define CS_SHIFTS_WIDE 14
 void pss_search_at(const float *x, int n, int center, int step, int shifts, struct pss_hit *hit);
 #define pss_search(x, n, shifts, hit) pss_search_at(x, n, 0, 5, shifts, hit)
 /* The candidate at pos +-2 and its offset to tens of Hz (metric 0: out of the burst). */
