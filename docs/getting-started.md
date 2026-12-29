@@ -32,7 +32,7 @@ gives you.
 | Command | What |
 |---|---|
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
-| `scan <band>` | One band, e.g. `scan 1` |
+| `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz) or `scan 41` (TDD, 2496–2690 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
 | `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
@@ -44,11 +44,13 @@ gives you.
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 
 **The table:** frequency, band, cell number (PCI), FDD or TDD, width and antenna ports (from the cell's MIB),
-signal (dB, relative to this board's input) and SNR. For 10, 15 and 20 MHz FDD cells with 2 or 4 ports, `details`
-shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity. 15 and 20 MHz need
+signal (dB, relative to this board's input) and SNR. For 10, 15 and 20 MHz FDD cells and 15 and 20 MHz TDD cells with 2
+or 4 ports, `details` shows the cell's SIB1: its operators (PLMN, MCC/MNC), area code (TAC) and 28-bit cell identity;
+TDD cells also their UL/DL configuration and special subframe pattern (`TDD config 2/7`). 15 and 20 MHz need
 a board with PSRAM (`details: 15/20 MHz cells need a board with PSRAM`). Other widths say `details: 10, 15 and 20
-MHz cells only for now`; 1-port cells say `details: 2- and 4-port cells only for now`. TDD cells are listed as not
-supported; extended-CP cells (rare) may be missed. Every cell also gets one `JSON` line.
+MHz cells only for now`; 1-port cells say `details: 2- and 4-port cells only for now`. 10 MHz TDD cells give their
+MIB only (`TDD: SIB1 of 10 MHz TDD cells not yet`); extended-CP cells (rare) may be missed, and TDD ones say `TDD
+extended CP: not supported`. Every cell also gets one `JSON` line.
 A very strong cell (for example one cabled to the board) also reaches the radio 16, 32 or 48 MHz away from its
 frequency, because the 16 MS/s capture folds them onto each other. The scanner re-checks every cell it finds with a
 40 MS/s capture, where such copies land elsewhere, and lists only the real one.
@@ -281,8 +283,8 @@ idf.py set-target esp32s3
 idf.py build flash
 ```
 
-This standard build is made for a normal phone. Our own S3 phone (`apps/lte_sockets`) cannot sign in to it yet: that
-worked only with a special lab build of the cell ([Roadmap](roadmap.md)).
+This standard build is made for a normal phone. For our own S3 phone (`apps/lte_sockets`) the cell needs two more options in
+its build: `export TOWER_DEFS="M4_MSG3_THIRD=1;M4_SI_WINDOW=1"`.
 
 Without `CELL_TOWER_LAB=1` the board refuses to start the cell. Set it before the first `set-target`, in a new build
 folder. The cell stops by itself after 30 minutes; reset the board and start it again for more.
@@ -316,6 +318,9 @@ python3 scripts/lab/internet.py /dev/ttyACM0
 
 The phone then reaches what the computer reaches: slowly, about 6 kB/s down and 4 kB/s up. Nobody reaches the phone from
 outside. Ctrl-C ends it.
+
+**Text messages.** Type `t 99910001 Hello` in that program: the text goes to the first card's phone, `99910002` is
+the second card's. What a phone sends to `15550100` appears there; texts between the two cards work, too. Nothing leaves the cell.
 
 ## The 5G cell and phone
 

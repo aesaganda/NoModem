@@ -35,6 +35,9 @@ struct lte_regs {
 };
 /* MIB's PHICH resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. */
 int lte_regs_make(int pci, int nprb, int phich_res, bool phich_ext, struct lte_regs *out);
+/* The same for a subframe with phich_m x N_group PHICH groups (36.211 table 6.9-1's m_i: TDD 0, 1 or 2; FDD 1). The
+ * phich table needs room for phich_m x N_group groups. 0 or -1. */
+int lte_regs_make_m(int pci, int nprb, int phich_res, bool phich_ext, int phich_m, struct lte_regs *out);
 
 /* The REG tables of a 50 PRB cell (normal CP, esp_sdr_dl_set_ports()), needed by every control channel decoder: MIB's PHICH
  * resource (0..3: Ng 1/6, 1/2, 1, 2) and duration. 0 or -1. */
@@ -99,7 +102,9 @@ struct esp_sdr_rrc_setup_sr {
 	uint8_t cqi_aperiodic;       /* cqi-ReportModeAperiodic + 1 (5: mode 3-1), 0 none */
 	uint16_t beta;               /* betaOffset-ACK, -RI, -CQI-Index, 4 bits each */
 	uint16_t t_poll_ms;          /* SRB1 t-PollRetransmit */
+	uint8_t wait_s;              /* waitTime of an RRCConnectionReject */
 };
+/* 1: *sr is the RRCConnectionSetup for the request; 0: another phone's; -ECONNREFUSED: an RRCConnectionReject; else -errno. */
 int esp_sdr_msg4_setup_request(const uint8_t *pdu, size_t size, const uint8_t *ccch,
 			      struct esp_sdr_rrc_setup_sr *sr);
 
@@ -132,9 +137,13 @@ int esp_sdr_rar_parse_with_backoff(const uint8_t *pdu, size_t len, struct esp_sd
 struct esp_sdr_mib { int ok, nprb, phich_ext, phich_res, sfn, ports, frames; };
 int esp_sdr_mib_decode(const uint32_t* words, int n, int start, struct esp_sdr_mib* mib);
 /* PBCH soft symbols of one subframe-0 capture (480 floats) and multi-frame combining over up to four consecutive
- * frames of one 40 ms TTI (oldest first; soft: nframes x 480). fstd: 4-port SFBC-FSTD demodulation.
- * mib->sfn is the first frame's SFN, mib->frames the frames combined. 0 / -errno; combine: 1 or 0. */
-int esp_sdr_mib_soft(const uint32_t *words, int n, int start, float *soft, bool fstd);
+ * frames of one 40 ms TTI (oldest first; soft: nframes x 480). mode: 0 = 2-port (also right for 1 port),
+ * 1 = 4-port SFBC-FSTD, 2 = 4-port with smoothed pilots. mib->sfn is the first frame's SFN, mib->frames the frames
+ * combined. 0 / -errno; combine: 1 or 0. */
+#define ESP_SDR_MIB_NORMAL 0
+#define ESP_SDR_MIB_FSTD 1
+#define ESP_SDR_MIB_SMOOTH 2
+int esp_sdr_mib_soft(const uint32_t *words, int n, int start, float *soft, int mode);
 int esp_sdr_mib_combine(const float *soft, int nframes, struct esp_sdr_mib *mib);
 struct esp_sdr_sib1_cell {
 	int mcc, mnc, mnc_digits, nplmn, barred;

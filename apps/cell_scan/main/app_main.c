@@ -15,6 +15,7 @@
 
 #include "lab_shell.h"
 #include "lte_phy_internal.h"
+#include "bands.h"
 #include "scan.h"
 #include "sdr_os.h"
 
@@ -95,9 +96,15 @@ static void cmd_scan(char **w, int n)
 		}
 		ranges = (const int32_t (*)[2])r, count = 1;
 	} else if (n == 2) {
-		long band;
-		if (!parse_long(w[1], 1, 999, &band) || scan_band_range((int)band, &r[0][0], &r[0][1]) != 0) {
-			P("scan: band %s is not an FDD band this radio reaches\n", w[1]);
+		char *end;
+		const long band = strtol(w[1], &end, 10);
+		if (end == w[1] || *end || band < 1) {
+			P("scan: '%s' is not a band number (scan [band | from to], e.g. scan 1 or scan 2110 2170)\n", w[1]);
+			return;
+		}
+		if (!scan_band_range(band, r[0])) {
+			P("scan: band %ld is out of this radio's reach or not in the list; a range works too, e.g. scan 2496 2690\n",
+			  band);
 			return;
 		}
 		ranges = (const int32_t (*)[2])r, count = 1;
@@ -242,7 +249,8 @@ static void scan_task(void *arg)
 	if (rc != 0) P("cell_scan: MIB arena reserve failed\n");
 	if (rc == 0) rc = esp_sdr_set_freq_corr_ppb(ppb);
 	if (rc == 0) rc = esp_sdr_init();
-	if (rc == 0) rc = esp_sdr_rx_set_lpf(0);
+	/* About 21 MHz wide: a 20 MHz cell passes. At 0 (69 MHz) carriers 16 and 32 MHz away fold onto the PBCH. */
+	if (rc == 0) rc = esp_sdr_rx_set_lpf(32);
 	if (rc == 0) rc = esp_sdr_rx_set_gain(75); /* 40 misses weak cells on a PCB antenna; with a strong or cabled cell use `gain 40` */
 	if (rc == 0) rc = scan_init(NULL);
 	g_start_rc = rc;

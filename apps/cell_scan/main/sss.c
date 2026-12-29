@@ -92,7 +92,7 @@ void sss_detect(const float *x, int n, const struct pss_cand *pss, struct sss_hi
 			hit->second = fmaxf(hit->metric, v2);
 			hit->metric = v1;
 			hit->nid1 = b_nid1;
-			hit->sf = (layout >= CS_TDD_NORMAL ? 1 : 0) + 5 * b_sf; /* FDD 0/5, TDD 1/6 */
+			hit->sf = 5 * b_sf;
 			hit->layout = (enum cs_layout)layout;
 		} else if (v1 > hit->second) {
 			hit->second = v1;

@@ -200,8 +200,8 @@ static void test_mib_combine(void)
 			lte_scan_capture();
 			struct esp_sdr_mib m;
 			if (esp_sdr_mib_decode(words, RX_WORDS, START, &m) == 1 && m.sfn == base + i) single++, frame_ok++;
-			if (esp_sdr_mib_soft(words, RX_WORDS, START, s2 + 480 * i, false) != 0 ||
-			    esp_sdr_mib_soft(words, RX_WORDS, START, s4 + 480 * i, true) != 0)
+			if (esp_sdr_mib_soft(words, RX_WORDS, START, s2 + 480 * i, ESP_SDR_MIB_NORMAL) != 0 ||
+			    esp_sdr_mib_soft(words, RX_WORDS, START, s4 + 480 * i, ESP_SDR_MIB_FSTD) != 0)
 				bad++;
 		}
 		single_all += frame_ok == 4;

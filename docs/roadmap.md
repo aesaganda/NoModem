@@ -11,7 +11,7 @@ antenna and a PC are enough.
 | SIB1 details for 5 MHz cells (and 3 / 1.4 MHz) | 15 MHz done (lte20 at 75 PRB); today `details: 10, 15 and 20 MHz cells only for now`; the any-cell tables already cover 6-100 PRB | good first issue |
 | SIB1 for 1-port cells | 2- and 4-port cells (SFBC-FSTD) done; 1-port cells show `details: 2- and 4-port cells only for now` | good first issue |
 | Weak cells: MIB over several frames | Done in the scanner: up to 4 frames of the 40 ms PBCH TTI are combined as soft symbols (+3..6 dB; on the host at -12 dB 8/8 four-frame groups decode, where 1/8 single-frame groups did) | |
-| TDD cells | Found and named today (`TDD: not supported`); MIB/SIB1 need the TDD subframe layout | |
+| TDD cells | MIB of TDD cells (normal CP) done, SIB1 of 15 and 20 MHz ones too, with the UL/DL configuration. 10 MHz TDD cells: no SIB1 yet (the 50 PRB decoder knows FDD's DCI 1A size only). Extended CP: not supported | |
 | Extended cyclic prefix | Rare; detection is weak today and there are no details | |
 | 5G NR: SIB1 and the operator name | `nr` finds 5G cells and reads the MIB today (new, little tested). The 5G phone (`apps/nr_phone`) reads SIB1 already; the scanner does not use that code yet | |
 | More bands | Only what the S3 radio tunes to (1840-2690 MHz in parts); a board that reaches more, or a report of what yours reaches | good first issue (board report) |
@@ -23,7 +23,7 @@ antenna and a PC are enough.
 | Item | Status |
 |---|---|
 | 20 MHz: sockets, with the same API | work: 10 of 10 runs of the example on a lab's cell |
-| 20 MHz: links that last | links still end now and then, then the phone signs in again; 90 % of name lookups answered over 10-minute runs |
+| 20 MHz: links that last | address kept through 8 of 10 runs of 10 minutes, 363 of 379 name lookups answered; open: a rare crash, and a faster first answer after a quiet time (about 3 s) |
 | 20 MHz: faster downloads | open; the phone cannot answer a data block in time, so what it misses comes again only later |
 | Longer links (no reconnect every minute) | built, being tested |
 | Faster uplink | |
@@ -40,7 +40,8 @@ antenna and a PC are enough.
 | Several phones at a time | tried in the lab with two phones; one of them still loses requests, so it is not in this code |
 | Ping and DNS answered over the radio | works with one Android phone |
 | Internet through a PC (`scripts/lab/internet.py`) | works with one Android phone, about 6 kB/s down and 4 kB/s up |
-| Our own S3 phone on our own cell | works over a cable with a special build of the cell (smaller uplink grants, three copies of each block): one link of 12 minutes, 1449 of 1450 requests answered; not in the standard build yet |
+| Text messages, back from idle | work with one Android phone, over a cable |
+| Our own S3 phone on our own cell | works over a cable with two build options of the cell ([how to](getting-started.md)): sign-in, name lookups, text messages both ways, back from idle; earlier one link of 12 minutes |
 
 ## 5G (`apps/nr_cell`, `apps/nr_phone`, lab only)
 

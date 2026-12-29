@@ -17,6 +17,7 @@ struct sib1_info {
 	} plmn[6];
 	unsigned tac, cell_id;
 	bool barred, tdd;
+	int tdd_config, tdd_ssp; /* TDD: UL/DL configuration 0..6 and special subframe pattern 0..8; else -1 */
 };
 int sib1_cell(const uint8_t *b, int size, struct sib1_info *out);
 
@@ -67,10 +68,6 @@ struct nr_found {
 	float hz;		/* the cell's frequency less what the radio was asked for */
 };
 const struct nr_found *nr_scan_found(int *n);
-/* The band of a downlink frequency (the common one when bands overlap), 0 if none. */
-int scan_band(int32_t khz);
-/* The downlink kHz range of a band in the table (disambiguates overlapping bands for `scan <band>`), 0 or -ENOENT. */
-int scan_band_range(int band, int32_t *lo, int32_t *hi);
 
 /* The crystal: the strongest cell's offset measured again (4 subframes); 0 and *ppb, or -1 (no cell with a MIB). */
 int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which);

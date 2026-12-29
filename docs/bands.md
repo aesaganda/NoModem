@@ -7,7 +7,8 @@ The S3's radio is made for 2.4 GHz Wi-Fi. It reaches about **1840 to 2780 MHz**.
 | **1** | ✅ | ✅ | ✅ | Both directions in reach |
 | **7** | ✅ | 🟡 | ⬜ | In reach. Phone: 20 MHz wide cells only |
 | 2, 23, 25, 30, 65 | ⬜ | ⬜ | ⬜ | In reach, not tried yet |
-| 33 to 41 | ⬜ | ⬜ | ⬜ | In reach, but both directions share one frequency (TDD): not written yet |
+| **41** | ✅ | ⬜ | ⬜ | TDD: both directions share one frequency. Scanner: MIB, and SIB1 of 15 and 20 MHz cells. Phone, cell: TDD not written yet |
+| 33 to 40 | 🟡 | ⬜ | ⬜ | TDD, in reach. Scanner: as band 41, not tried yet. Phone, cell: TDD not written yet |
 | 3 | 🟡 | – | – | Phone to cell is too low (1710-1785 MHz). Scanner: only above 1840 MHz |
 | 4, 66, 70 | ⬜ | – | – | Phone to cell is too low (1695-1780 MHz) |
 | 5, 8, 12, 13, 20, 28, 71 | – | – | – | Too low (below 1000 MHz) |
