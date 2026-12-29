@@ -37,5 +37,7 @@ int nr_sib1_read(const struct nr_found *f, struct nr_sib1_result *out);
 
 /* Result of the last nr_scan() for cell i (same order as nr_scan_found()), or NULL. In nr_scan.c. */
 const struct nr_sib1_result *nr_scan_sib1(int i);
+/* The whole parallel array of the last nr_scan() (same order as nr_scan_found()), or NULL before a scan. */
+const struct nr_sib1_result *nr_scan_sib1_all(int *n);
 
 #endif

@@ -41,7 +41,10 @@ gives you.
 | `diag <MHz>` | One raster point with every step of the search printed (the crystal value is not stored) |
 | `ppb <value>` | Sets the crystal correction (ppb, positive when the board's clock runs high) until the next reset, without storing it: for a board whose cells never give a MIB. A steady `lock` offset of +46.9 kHz at 2137.5 MHz is `ppb -21941` |
 | `gain <index>` | Fixed receive gain, an index into the radio's gain table, not dB (the start sets 75, for weak cells on a PCB antenna; use `gain 40` for strong or cabled ones; `-1` hands it to the radio's AGC) |
-| `scan json` / `scan jsonl` / `scan csv` / `scan summary` | Report formats of the last scan: prefixed JSON lines (as printed), pure JSONL for `jq`, RFC-4180 CSV, or a summary with the crystal value |
+| `scan json` / `scan jsonl` / `scan csv` / `scan summary` | Report formats of the last LTE scan: prefixed JSON lines (as printed), pure JSONL for `jq`, RFC-4180 CSV, or a summary with the real point/cell counts, skipped points and crystal value |
+| `scan share` / `scan share json` / `scan share jsonl` | Privacy-safe copy of the last LTE scan: hides PLMN, TAC and cell identity; frequency, PCI, width, signal and SNR stay. `json`/`jsonl` records carry `"redacted":true` |
+| `nr json` / `nr jsonl` / `nr csv` | Report formats of the last 5G NR scan (`nr` itself prints the table and prefixed JSON) |
+| `nr share` / `nr share json` / `nr share jsonl` | Privacy-safe copy of the last NR scan: hides PLMN, TAC, NCI and operator name; MIB, width, signal and SNR stay |
 | `heap` | Free internal RAM, its low point, and the unused stack of the scan task |
 
 **The table:** frequency, band, cell number (PCI), FDD or TDD, width and antenna ports (from the cell's MIB),
@@ -58,11 +61,15 @@ frequency, because the 16 MS/s capture folds them onto each other. The scanner r
 
 Once a cell has a decoded MIB, the scan skips raster points inside its occupied bandwidth (PRB × 180 kHz, 200 kHz
 guard): no other carrier can be centred there, so this speeds up scans of occupied bands. The closing `scan:` line
-reports the points skipped for this reason and the points the radio could not tune. The host tests for the scanner
-(policy, SIB1 parser, PSS/SSS search) run without a board: `apps/cell_scan/tests/run.sh`.
+and `scan summary` report the points skipped for this reason, the points the radio could not tune and the points
+without a capture. The host tests for the scanner (policy, SIB1 parser, PSS/SSS search, report formatting and JSON
+Schema validation) run without a board: `apps/cell_scan/tests/run.sh`.
 
 > **Privacy:** a scan tells where you are. The cell identity, TAC and operator together point to the towers near
-> you. Hide them before you post a scan (the issue template reminds you).
+> you. Run `scan share` (or `nr share` after `nr`) for a table with PLMN, TAC, cell identity/NCI and operator name
+> removed, or `scan share jsonl` / `nr share jsonl` for the machine-readable form. For saved logs, the
+> [scan report tool](scan-report.md) can redact, summarise and compare scans on a PC. Frequencies, PCIs, width,
+> signal and SNR stay: they help reports and do not name the operator.
 
 **Crystal:** each scan measures the board's crystal on the strongest cell it decoded, and stores the value in the
 board's flash (NVS) when it is new or moved by more than 1 ppm. The connecting firmwares use it automatically

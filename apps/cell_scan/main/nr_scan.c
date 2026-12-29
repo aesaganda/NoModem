@@ -12,8 +12,8 @@
 #include <esp_sdr/esp_sdr_rx.h>
 
 #include "scan.h"
+#include "scan_report.h"
 #include "nr_sib1_rx.h"
-#include "plmn_names.h"
 #include "sdr_os.h"
 
 #define P sdr_console_printf
@@ -159,95 +159,10 @@ static void decode(const struct hit *h, int band, int u)
 	  f.c.mib ? "" : " (no MIB)");
 }
 
-static void plmns_text(const struct nr_sib1 *s, char *out, size_t size)
+static void console_out(void *ctx, const char *s)
 {
-	size_t at = 0;
-	out[0] = 0;
-	for (int i = 0; i < s->nplmn && at + 16 < size; i++)
-		at += (size_t)snprintf(out + at, size - at, "%s%03d/%0*d", i ? " " : "", s->plmns[i].mcc, s->plmns[i].mnc_digits,
-				       s->plmns[i].mnc);
-}
-
-static const char *sib1_operator(const struct nr_sib1 *s)
-{
-	for (int i = 0; i < s->nplmn; i++) {
-		const char *name = plmn_operator_name(s->plmns[i].mcc, s->plmns[i].mnc, s->plmns[i].mnc_digits);
-		if (name) return name;
-	}
-	return NULL;
-}
-
-static const char *sib1_state_name(enum nr_sib1_state s)
-{
-	switch (s) {
-	case NR_SIB1_OK: return "ok";
-	case NR_SIB1_UNSUPPORTED: return "unsupported";
-	case NR_SIB1_NOMEM: return "no_memory";
-	case NR_SIB1_FAILED: return "not_read";
-	default: return "not_tried";
-	}
-}
-
-static void print(void)
-{
-	P("\n    SSB MHz  band  PCI  SCS  beam  signal (dB, relative)  SNR (dB)  offset (Hz)  MIB\n");
-	for (int i = 0; i < g_n; i++) {
-		const struct nr_found *f = &g_found[i];
-		const struct nr_cell *c = &f->c;
-		const struct nr_sib1_result *r = &g_sib1[i];
-		P("%7ld.%03ld  %4d %4d  %3d  %4d  %21.1f  %8.1f  %11.0f  ", (long)(f->khz / 1000), (long)(f->khz % 1000),
-		  f->band, c->pci, 15 * f->u, c->mib ? c->ssb : -1, c->signal_db, c->snr_db, c->cfo_hz);
-		if (c->mib) {
-			P("SFN %d, SIB1 %s, k_SSB %d, CORESET0 %d, SS0 %d%s", c->sfn, c->kssb > 23 ? "none" :
-			  c->scs == 30 ? "30 kHz" : "15 kHz", c->kssb, c->coreset0, c->ss0, c->barred ? ", barred" : "");
-			if (r->state == NR_SIB1_OK) {
-				char p[128];
-				plmns_text(&r->sib, p, sizeof(p));
-				P(", PLMN %s, TAC %u, NCI %llu", p, (unsigned)r->sib.tac, (unsigned long long)r->sib.nci);
-				const char *op = sib1_operator(&r->sib);
-				if (op) P(", operator %s", op);
-				if (r->sib.reserved_other) P(", reserved for other use");
-				if (r->sib.reserved) P(", reserved for operator");
-			} else if (r->state == NR_SIB1_UNSUPPORTED) P(", SIB1: not supported here");
-			else if (r->state == NR_SIB1_NOMEM) P(", SIB1: no memory");
-			else if (r->state == NR_SIB1_FAILED) P(", SIB1: not read");
-		} else {
-			P("none (weak?)");
-		}
-		for (int j = 0; j < g_n; j++)	/* the capture at 16 MS/s folds a strong cell 48 MHz away onto a raster point */
-			if (labs(g_found[j].khz - f->khz) == 48000 && g_found[j].c.pci == c->pci && g_found[j].c.signal_db > c->signal_db)
-				P("; a copy of %ld MHz?", (long)(g_found[j].khz / 1000));
-		P("\n");
-	}
-	for (int i = 0; i < g_n; i++) {	/* one JSON line per NR cell */
-		const struct nr_found *f = &g_found[i];
-		const struct nr_cell *c = &f->c;
-		const struct nr_sib1_result *r = &g_sib1[i];
-		P("JSON {\"type\":\"nr\",\"mhz\":%ld.%03ld,\"band\":%d,\"u\":%d,\"scs_khz\":%d,\"pci\":%d,\"mib\":%s",
-		  (long)(f->khz / 1000), (long)(f->khz % 1000), f->band, f->u, 15 * f->u, c->pci,
-		  c->mib ? "true" : "false");
-		if (c->mib)
-			P(",\"ssb\":%d,\"sfn\":%d,\"half\":%d,\"kssb\":%d,\"sib1_present\":%s,\"sib1_scs\":%d,\"dmrs\":%d,"
-			  "\"coreset0\":%d,\"ss0\":%d,\"barred\":%s", c->ssb, c->sfn, c->half, c->kssb,
-			  c->kssb <= 23 ? "true" : "false", c->scs, c->dmrs, c->coreset0, c->ss0,
-			  c->barred ? "true" : "false");
-		if (c->mib && r->state != NR_SIB1_NOT_TRIED)
-			P(",\"sib1_state\":\"%s\"", sib1_state_name(r->state));
-		if (r->state == NR_SIB1_OK) {
-			char p[160] = "";
-			size_t at = 0;
-			for (int j = 0; j < r->sib.nplmn; j++)
-				at += (size_t)snprintf(p + at, sizeof(p) - at, "%s\"%03d-%0*d\"", j ? "," : "", r->sib.plmns[j].mcc,
-						       r->sib.plmns[j].mnc_digits, r->sib.plmns[j].mnc);
-			P(",\"sib1_bytes\":%d,\"plmn\":[%s],\"tac\":%u,\"nci\":%llu,\"operator_reserved\":%s,\"reserved_other\":%s",
-			  r->bytes, p, (unsigned)r->sib.tac, (unsigned long long)r->sib.nci, r->sib.reserved ? "true" : "false",
-			  r->sib.reserved_other ? "true" : "false");
-			const char *op = sib1_operator(&r->sib);
-			if (op) P(",\"operator\":\"%s\"", op);
-		}
-		P(",\"sss\":%.3f,\"signal_db\":%.1f,\"snr_db\":%.1f,\"offset_hz\":%.0f,\"xtal_ppb\":%ld,\"hz\":%.1f}\n",
-		  c->sss, c->signal_db, c->snr_db, c->cfo_hz, (long)f->ppb, f->hz);
-	}
+	(void)ctx;
+	P("%s", s);
 }
 
 const struct nr_found *nr_scan_found(int *n)
@@ -259,6 +174,12 @@ const struct nr_found *nr_scan_found(int *n)
 const struct nr_sib1_result *nr_scan_sib1(int i)
 {
 	return i >= 0 && i < g_n ? &g_sib1[i] : NULL;
+}
+
+const struct nr_sib1_result *nr_scan_sib1_all(int *n)
+{
+	if (n) *n = g_n;
+	return g_sib1;
 }
 
 void nr_scan(int band, int32_t khz, bool xtal_known)
@@ -327,7 +248,7 @@ void nr_scan(int band, int32_t khz, bool xtal_known)
 		}
 		(void)nr_sib1_read(&g_found[i], &g_sib1[i]);
 	}
-	print();
+	nr_report_cells(g_found, g_sib1, g_n, NULL, console_out, NULL);
 	P("nr: %d points, %d cells, %.0f s\n", points, g_n, (double)(esp_timer_get_time() - start) / 1e6);
 	pss_refs(false);
 }

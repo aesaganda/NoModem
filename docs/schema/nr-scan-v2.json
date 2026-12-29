@@ -1,138 +1,278 @@
 {
-	"$schema": "https://json-schema.org/draft/2020-12/schema",
-	"$id": "nr-scan-v2.json",
-	"title": "cell_scan 5G NR cell report (v2)",
-	"description": "JSON Schema for one 5G NR cell JSON object emitted by nr_report_json_lines() (apps/cell_scan). One object per line (JSONL); legacy console output prefixes each line with \"JSON \". signal_db is a relative dBFS-like level and snr_db is a post-correlation estimate in dB: neither is dBm and neither is calibrated. Non-finite floats are reported as 0. MIB-derived fields are present only when mib is true. Decoded SIB1 fields (plmn/tac/nci/operator) are not emitted yet; nr_report_json_lines() has a TODO for when struct nr_cell carries them, and this schema must gain optional plmn/tac/nci/operator properties then. The scan summary object is at scan-v2.json#/$defs/summary.",
-	"$ref": "#/$defs/nr_cell",
-	"$defs": {
-		"nr_cell": {
-			"type": "object",
-			"additionalProperties": false,
-			"required": [
-				"type",
-				"mhz",
-				"band",
-				"u",
-				"scs_khz",
-				"pci",
-				"mib",
-				"sss",
-				"signal_db",
-				"snr_db",
-				"offset_hz",
-				"xtal_ppb",
-				"hz"
-			],
-			"properties": {
-				"type": {
-					"const": "nr",
-					"description": "Record discriminator."
-				},
-				"mhz": {
-					"type": "number",
-					"minimum": 0,
-					"description": "SSB centre frequency in MHz (three decimal places, 1 kHz resolution; GSCN raster)."
-				},
-				"band": {
-					"type": "integer",
-					"minimum": 1,
-					"description": "NR operating band (38.101-1)."
-				},
-				"u": {
-					"enum": [1, 2],
-					"description": "Subcarrier scaling: SSB subcarrier spacing is 15 * u kHz (1 = 15 kHz, 2 = 30 kHz)."
-				},
-				"scs_khz": {
-					"enum": [15, 30],
-					"description": "SSB subcarrier spacing in kHz (= 15 * u)."
-				},
-				"pci": {
-					"type": "integer",
-					"minimum": 0,
-					"maximum": 1007,
-					"description": "Physical cell identity (NR PCI)."
-				},
-				"mib": {
-					"type": "boolean",
-					"description": "True when the PBCH CRC agreed and the MIB decoded; MIB-derived fields are present only then."
-				},
-				"ssb": {
-					"type": "integer",
-					"minimum": 0,
-					"maximum": 7,
-					"description": "SSB beam index (i_SSB); present when mib is true."
-				},
-				"sfn": {
-					"type": "integer",
-					"minimum": 0,
-					"maximum": 1023,
-					"description": "System frame number; present when mib is true."
-				},
-				"half": {
-					"enum": [0, 1],
-					"description": "Half-frame index (0 or 1); present when mib is true."
-				},
-				"kssb": {
-					"type": "integer",
-					"minimum": 0,
-					"maximum": 31,
-					"description": "k_SSB from the MIB; >= 24 means no SIB1 CORESET0/PDCCH configuration at this SSB; present when mib is true."
-				},
-				"sib1_present": {
-					"type": "boolean",
-					"description": "True when the MIB indicates SIB1 CORESET0/PDCCH configuration (k_SSB <= 23); this is not a decoded SIB1; present when mib is true."
-				},
-				"sib1_scs": {
-					"enum": [15, 30],
-					"description": "SIB1 subcarrier spacing in kHz from the MIB; present when mib is true."
-				},
-				"dmrs": {
-					"enum": [2, 3],
-					"description": "First DMRS symbol index of SIB1 CORESET0 from the MIB; present when mib is true."
-				},
-				"coreset0": {
-					"type": "integer",
-					"minimum": 0,
-					"maximum": 15,
-					"description": "CORESET0 index from the MIB; present when mib is true."
-				},
-				"ss0": {
-					"type": "integer",
-					"minimum": 0,
-					"maximum": 15,
-					"description": "Search space 0 index from the MIB; present when mib is true."
-				},
-				"barred": {
-					"type": "boolean",
-					"description": "Cell barred flag from the MIB; present when mib is true."
-				},
-				"sss": {
-					"type": "number",
-					"minimum": 0,
-					"maximum": 1,
-					"description": "Normalised SSS correlation metric (0..1); 0 if non-finite."
-				},
-				"signal_db": {
-					"type": "number",
-					"description": "Relative SSB signal level in dBFS-like units (not dBm, not calibrated); 0 if non-finite."
-				},
-				"snr_db": {
-					"type": "number",
-					"description": "Post-correlation PSS SNR estimate in dB (not calibrated); 0 if non-finite."
-				},
-				"offset_hz": {
-					"type": "number",
-					"description": "SSB centre frequency offset from the expected/tuned frequency in Hz; 0 if non-finite."
-				},
-				"xtal_ppb": {
-					"type": "integer",
-					"description": "Crystal error/correction estimate in ppb for this cell (nr_found.ppb)."
-				},
-				"hz": {
-					"type": "number",
-					"description": "Cell frequency relative to the frequency requested from the radio, in Hz; 0 if non-finite."
-				}
-			}
-		}
-	}
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nr-scan-v2.json",
+  "title": "cell_scan 5G NR cell report (v2)",
+  "description": "JSON Schema for one 5G NR cell JSON object emitted by nr_report_json_lines() in apps/cell_scan/main/scan_report.c (the consolidated NR report; also printed by the `nr` command). The scanner writes one object per line (JSONL); console output starts each record line with \"JSON \". signal_db is a relative SSB signal level in dBFS-like units and snr_db is a post-correlation PSS SNR estimate in dB: neither is dBm and neither is calibrated. Non-finite floats are sanitized to 0 by the firmware, so every number in the output is finite. MIB-derived fields are present exactly when mib is true. SIB1 is decoded only when sib1_state is \"ok\"; plmn, tac, nci, operator_reserved, reserved_other and the optional operator name are then present, except in redacted records (`nr share`, `nr share jsonl`), which set redacted:true, keep sib1_state, sib1_bytes and the MIB fields, and omit those identifying fields. When sib1_state is absent, SIB1 was not tried; \"unsupported\", \"no_memory\" and \"not_read\" mean it was tried but not decoded, and no SIB1 field is present in any of those cases. The scan summary object is at scan-v2.json#/$defs/summary.",
+  "$ref": "#/$defs/nr_cell",
+  "$defs": {
+    "nr_cell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "mhz",
+        "band",
+        "u",
+        "scs_khz",
+        "pci",
+        "mib",
+        "sss",
+        "signal_db",
+        "snr_db",
+        "offset_hz",
+        "xtal_ppb",
+        "hz"
+      ],
+      "properties": {
+        "type": {
+          "const": "nr",
+          "description": "Record discriminator."
+        },
+        "mhz": {
+          "type": "number",
+          "minimum": 0,
+          "description": "SSB centre frequency in MHz (three decimal places, 1 kHz resolution; GSCN raster)."
+        },
+        "band": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "NR operating band (38.101-1)."
+        },
+        "u": {
+          "enum": [1, 2],
+          "description": "Subcarrier scaling: SSB subcarrier spacing is 15 * u kHz (1 = 15 kHz, 2 = 30 kHz)."
+        },
+        "scs_khz": {
+          "enum": [15, 30],
+          "description": "SSB subcarrier spacing in kHz (= 15 * u)."
+        },
+        "pci": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1007,
+          "description": "Physical cell identity (NR PCI)."
+        },
+        "mib": {
+          "type": "boolean",
+          "description": "True when the PBCH CRC agreed and the MIB decoded; the MIB-derived fields (ssb, sfn, half, kssb, sib1_present, sib1_scs, dmrs, coreset0, ss0, barred) and any SIB1 state are present only then."
+        },
+        "ssb": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7,
+          "description": "SSB beam index (i_SSB); present when mib is true."
+        },
+        "sfn": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1023,
+          "description": "System frame number; present when mib is true."
+        },
+        "half": {
+          "enum": [0, 1],
+          "description": "Half-frame index (0 or 1); present when mib is true."
+        },
+        "kssb": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 31,
+          "description": "k_SSB from the MIB; >= 24 means no SIB1 CORESET0/PDCCH configuration at this SSB; present when mib is true."
+        },
+        "sib1_present": {
+          "type": "boolean",
+          "description": "True when the MIB indicates SIB1 CORESET0/PDCCH configuration (k_SSB <= 23); this is not a decoded SIB1; present when mib is true."
+        },
+        "sib1_scs": {
+          "enum": [15, 30],
+          "description": "SIB1 subcarrier spacing in kHz from the MIB; present when mib is true."
+        },
+        "dmrs": {
+          "enum": [2, 3],
+          "description": "First DMRS symbol index of SIB1 CORESET0 from the MIB; present when mib is true."
+        },
+        "coreset0": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15,
+          "description": "CORESET0 index from the MIB; present when mib is true."
+        },
+        "ss0": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15,
+          "description": "Search space 0 index from the MIB; present when mib is true."
+        },
+        "barred": {
+          "type": "boolean",
+          "description": "Cell barred flag from the MIB; present when mib is true."
+        },
+        "sib1_state": {
+          "enum": ["ok", "unsupported", "no_memory", "not_read"],
+          "description": "SIB1 read state, present only when mib is true: \"ok\" means SIB1 was decoded; \"unsupported\" means the MIB configuration is outside the reader's 48 PRB x 1 symbol, 15 kHz path; \"no_memory\" means decoder buffers could not be allocated; \"not_read\" means the configuration was supported but no SIB1 was decoded in the tries made. Omitted when SIB1 was not tried."
+        },
+        "sib1_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Decoded SIB1 transport-block size in bytes; present only when sib1_state is \"ok\" (also retained in redacted records)."
+        },
+        "plmn": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]{3}-[0-9]{2,3}$"
+          },
+          "description": "Broadcast PLMN identities as \"MCC-MNC\" strings (MCC 3 digits; MNC zero-padded to 2 or 3 digits); present only when sib1_state is \"ok\" and redacted is not true. May be empty when SIB1 lists no PLMN."
+        },
+        "tac": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16777215,
+          "description": "Tracking area code (24 bits); present only when sib1_state is \"ok\" and redacted is not true."
+        },
+        "nci": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 68719476735,
+          "description": "NR cell identity (36 bits, PLMN-IdentityInfo.cellIdentity); present only when sib1_state is \"ok\" and redacted is not true."
+        },
+        "operator_reserved": {
+          "type": "boolean",
+          "description": "True when the first PLMN is reserved for the operator's own use (cellReservedForOperatorUse); present only when sib1_state is \"ok\" and redacted is not true."
+        },
+        "reserved_other": {
+          "type": "boolean",
+          "description": "True when the cell is reserved for other use (cellReservedForOtherUse); present only when sib1_state is \"ok\" and redacted is not true."
+        },
+        "operator": {
+          "type": "string",
+          "description": "Optional operator name for the first PLMN, from the scanner's PLMN/operator name table; present only when sib1_state is \"ok\", a name is known, and redacted is not true."
+        },
+        "sss": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Normalised SSS correlation metric (0..1); 0 if non-finite."
+        },
+        "signal_db": {
+          "type": "number",
+          "description": "Relative SSB signal level in dBFS-like units (not dBm, not calibrated); 0 if non-finite."
+        },
+        "snr_db": {
+          "type": "number",
+          "description": "Post-correlation PSS SNR estimate in dB (not calibrated); 0 if non-finite."
+        },
+        "offset_hz": {
+          "type": "number",
+          "description": "SSB centre frequency offset from the expected/tuned frequency in Hz; 0 if non-finite."
+        },
+        "xtal_ppb": {
+          "type": "integer",
+          "description": "Crystal error/correction estimate in ppb for this cell (nr_found.ppb)."
+        },
+        "hz": {
+          "type": "number",
+          "description": "Cell frequency relative to the frequency requested from the radio, in Hz; 0 if non-finite."
+        },
+        "redacted": {
+          "const": true,
+          "description": "Present and true in privacy-redacted output (`nr share`, `nr share jsonl`). When true, plmn, tac, nci, operator, operator_reserved and reserved_other are omitted; sib1_state, sib1_bytes and the MIB-derived fields are retained."
+        }
+      },
+      "allOf": [
+        {
+          "description": "MIB-derived fields are present exactly when mib is true; with no MIB, SIB1 state and SIB1 fields are absent too.",
+          "if": {
+            "properties": {"mib": {"const": true}},
+            "required": ["mib"]
+          },
+          "then": {
+            "required": [
+              "ssb",
+              "sfn",
+              "half",
+              "kssb",
+              "sib1_present",
+              "sib1_scs",
+              "dmrs",
+              "coreset0",
+              "ss0",
+              "barred"
+            ]
+          },
+          "else": {
+            "properties": {
+              "ssb": false,
+              "sfn": false,
+              "half": false,
+              "kssb": false,
+              "sib1_present": false,
+              "sib1_scs": false,
+              "dmrs": false,
+              "coreset0": false,
+              "ss0": false,
+              "barred": false,
+              "sib1_state": false,
+              "sib1_bytes": false,
+              "plmn": false,
+              "tac": false,
+              "nci": false,
+              "operator": false,
+              "operator_reserved": false,
+              "reserved_other": false
+            }
+          }
+        },
+        {
+          "description": "SIB1 fields (sib1_bytes, plmn, tac, nci, operator_reserved, reserved_other and optional operator) are present only when sib1_state is \"ok\"; an absent sib1_state means SIB1 was not tried and also forbids them.",
+          "if": {
+            "properties": {"sib1_state": {"const": "ok"}},
+            "required": ["sib1_state"]
+          },
+          "then": {
+            "required": ["sib1_bytes"]
+          },
+          "else": {
+            "properties": {
+              "sib1_bytes": false,
+              "plmn": false,
+              "tac": false,
+              "nci": false,
+              "operator": false,
+              "operator_reserved": false,
+              "reserved_other": false
+            }
+          }
+        },
+        {
+          "description": "An unredacted decoded SIB1 carries plmn, tac, nci, operator_reserved and reserved_other; operator is optional.",
+          "if": {
+            "properties": {"sib1_state": {"const": "ok"}},
+            "required": ["sib1_state"],
+            "not": {"required": ["redacted"]}
+          },
+          "then": {
+            "required": ["plmn", "tac", "nci", "operator_reserved", "reserved_other"]
+          }
+        },
+        {
+          "description": "Redaction omits plmn, tac, nci, operator, operator_reserved and reserved_other; sib1_state, sib1_bytes and the MIB-derived fields are retained.",
+          "if": {
+            "properties": {"redacted": {"const": true}},
+            "required": ["redacted"]
+          },
+          "then": {
+            "properties": {
+              "plmn": false,
+              "tac": false,
+              "nci": false,
+              "operator": false,
+              "operator_reserved": false,
+              "reserved_other": false
+            }
+          }
+        }
+      ]
+    }
+  }
 }

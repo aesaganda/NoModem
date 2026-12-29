@@ -38,6 +38,14 @@ struct cell {
 
 #define SCAN_CELLS_MAX 32
 #define SCAN_XTAL_MAX_PPB 25000 /* boards are about 10 ppm off; beyond 25 the raster point may be the wrong one */
+
+/* Counters of the last scan_run(), kept so report commands can describe it without re-running it. */
+struct scan_stats {
+	int points, skipped, unreachable, uncaptured, cells;
+	double seconds;
+};
+const struct scan_stats *scan_last_stats(void);
+
 /* Scan [lo, hi] kHz ranges in steps of step kHz (100: the whole raster); the cells (by frequency) into out, their count. The PSS search
  * spans +-shifts x 4.9 kHz (CS_SHIFTS_WIDE: an unknown crystal) and narrows once a MIB gives the crystal. */
 int scan_run(const int32_t (*ranges)[2], int nranges, int step, int shifts, struct cell *out, int max);
@@ -68,6 +76,8 @@ struct nr_found {
 	float hz;		/* the cell's frequency less what the radio was asked for */
 };
 const struct nr_found *nr_scan_found(int *n);
+struct nr_sib1_result;
+const struct nr_sib1_result *nr_scan_sib1_all(int *n);
 
 /* The crystal: the strongest cell's offset measured again (4 subframes); 0 and *ppb, or -1 (no cell with a MIB). */
 int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which);

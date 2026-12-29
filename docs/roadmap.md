@@ -14,6 +14,7 @@ antenna and a PC are enough.
 | TDD cells | MIB of TDD cells (normal CP) done, SIB1 of all widths (6-100 PRB, 1/2/4 ports) through lte20, with the UL/DL configuration. Extended CP: not supported | |
 | Extended cyclic prefix | Rare; detection is weak today and there are no details | |
 | 5G NR: SIB1 and the operator name | Done for 15 kHz SSB + CORESET0 48 PRB x 1 symbol (kssb <= 23) cells: the scanner reads SIB1 receive-only, prints PLMN/TAC/NCI and a built-in operator lookup (JSON too). Other CORESET0/30 kHz cells: not yet | |
+| Report formats, schemas and safe sharing | Done: one report layer for LTE and NR (table, JSONL, CSV, summary), JSON Schema-validated output with redaction rules, `scan share`/`nr share` for privacy-safe copies, and `scripts/scan_report.py` for summaries, diffs and redaction on a PC | |
 | More bands | Only what the S3 radio tunes to (1840-2690 MHz in parts); a board that reaches more, or a report of what yours reaches | good first issue (board report) |
 | Faster full scan | About 3000 points; the search per point could skip quiet points earlier | |
 | Re-measure the crystal while signed in | The connecting firmwares start from the stored value but do not store what they learn | |

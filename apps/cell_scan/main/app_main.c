@@ -182,22 +182,44 @@ static void console_out(void *ctx, const char *s)
 	P("%s", s);
 }
 
+/* What the last LTE scan left behind, for `scan summary` (counts from scan_run, crystal from NVS/radio). */
+static struct scan_summary last_scan_summary(void)
+{
+	const struct scan_stats *st = scan_last_stats();
+	const int32_t corr = esp_sdr_get_freq_corr_ppb();
+	return (struct scan_summary){.points = st->points, .skipped = st->skipped, .unreachable = st->unreachable,
+				     .uncaptured = st->uncaptured, .cells = g_n, .seconds = st->seconds,
+				     .has_xtal = g_stored || corr != 0, .xtal_ppb = corr};
+}
+
 static bool run(char **w, int n)
 {
-	if (g_start_rc != 0 && needs_radio(w[0])) { /* a failed start leaves the buffers NULL: say so, don't crash */
-		P("%s: not available, the start failed (%d); see the lines printed after reset\n", w[0], g_start_rc);
+	/* Report formats of the last scan: `scan json` (prefixed JSON lines as printed), `scan jsonl` (pure JSONL),
+	 * `scan csv`, `scan summary` (counts, crystal) and `scan share [json|jsonl]` (redacted for posting).
+	 * None needs the radio, so they stay available even when the start failed. */
+	if (!strcmp(w[0], "scan") && n >= 2 && !strcmp(w[1], "share")) {
+		if (n > 3 || (n == 3 && strcmp(w[2], "json") && strcmp(w[2], "jsonl"))) {
+			P("scan share: usage: scan share [json | jsonl]\n");
+			return true;
+		}
+		if (g_n < 0) {
+			P("scan share: no scan yet\n");
+			return true;
+		}
+		const struct scan_report_opts o = {.redact = true};
+		if (n == 2) scan_report_table(g_cells, g_n, &o, console_out, NULL);
+		else if (!strcmp(w[2], "json")) scan_report_json_lines(g_cells, g_n, true, &o, console_out, NULL);
+		else scan_report_json_lines(g_cells, g_n, false, &o, console_out, NULL);
 		return true;
 	}
-	/* Report formats of the last scan: `scan json` (prefixed JSON lines as printed), `scan jsonl` (pure JSONL),
-	 * `scan csv`, `scan summary` (counts, crystal). None needs the radio. */
 	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "json")) {
 		if (g_n < 0) P("scan json: no scan yet\n");
-		else scan_report_json_lines(g_cells, g_n, true, console_out, NULL);
+		else scan_report_json_lines(g_cells, g_n, true, NULL, console_out, NULL);
 		return true;
 	}
 	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "jsonl")) {
 		if (g_n < 0) P("scan jsonl: no scan yet\n");
-		else scan_report_json_lines(g_cells, g_n, false, console_out, NULL);
+		else scan_report_json_lines(g_cells, g_n, false, NULL, console_out, NULL);
 		return true;
 	}
 	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "csv")) {
@@ -206,8 +228,53 @@ static bool run(char **w, int n)
 		return true;
 	}
 	if (!strcmp(w[0], "scan") && n == 2 && !strcmp(w[1], "summary")) {
-		const struct scan_summary s = {.cells = g_n, .has_xtal = true, .xtal_ppb = esp_sdr_get_freq_corr_ppb()};
+		if (g_n < 0) {
+			P("scan summary: no scan yet\n");
+			return true;
+		}
+		const struct scan_summary s = last_scan_summary();
 		scan_report_summary(&s, false, console_out, NULL);
+		return true;
+	}
+	if (!strcmp(w[0], "nr") && n >= 2 && !strcmp(w[1], "share")) {
+		if (n > 3 || (n == 3 && strcmp(w[2], "json") && strcmp(w[2], "jsonl"))) {
+			P("nr share: usage: nr share [json | jsonl]\n");
+			return true;
+		}
+		int nn = 0;
+		const struct nr_found *f = nr_scan_found(&nn);
+		const struct nr_sib1_result *sib1 = nr_scan_sib1_all(&nn);
+		if (nn <= 0) {
+			P("nr share: no cells in the last scan (run `nr` first)\n");
+			return true;
+		}
+		const struct scan_report_opts o = {.redact = true};
+		if (n == 2) nr_report_table(f, sib1, nn, &o, console_out, NULL);
+		else if (!strcmp(w[2], "json")) nr_report_json_lines(f, sib1, nn, true, &o, console_out, NULL);
+		else nr_report_json_lines(f, sib1, nn, false, &o, console_out, NULL);
+		return true;
+	}
+	/* The last NR scan in the same report formats as LTE (`nr` itself prints table + prefixed JSON). */
+	if (!strcmp(w[0], "nr") && n == 2 && (!strcmp(w[1], "json") || !strcmp(w[1], "jsonl"))) {
+		int nn = 0;
+		const struct nr_found *f = nr_scan_found(&nn);
+		const struct nr_sib1_result *sib1 = nr_scan_sib1_all(&nn);
+		if (nn > 0)
+			nr_report_json_lines(f, sib1, nn, !strcmp(w[1], "json"), NULL, console_out, NULL);
+		else
+			P("nr %s: no cells in the last scan (run `nr` first)\n", w[1]);
+		return true;
+	}
+	if (!strcmp(w[0], "nr") && n == 2 && !strcmp(w[1], "csv")) {
+		P("%s", nr_report_csv_header());
+		int nn = 0;
+		const struct nr_found *f = nr_scan_found(&nn);
+		const struct nr_sib1_result *sib1 = nr_scan_sib1_all(&nn);
+		if (nn > 0) nr_report_csv_rows(f, sib1, nn, console_out, NULL);
+		return true;
+	}
+	if (g_start_rc != 0 && needs_radio(w[0])) { /* a failed start leaves the buffers NULL: say so, don't crash */
+		P("%s: not available, the start failed (%d); see the lines printed after reset\n", w[0], g_start_rc);
 		return true;
 	}
 	if (!strcmp(w[0], "scan") && n <= 3) cmd_scan(w, n);
@@ -285,7 +352,9 @@ static void scan_task(void *arg)
 	g_start_rc = rc;
 	if (rc != 0) P("cell_scan: start failed (%d)\n", rc);
 	else P("cell_scan: ready; crystal %ld ppb (%s). Commands: scan [band | from to], nr [band | MHz], lock <MHz> [PCI], "
-	       "xtal [set <ppb> | clear], selftest, diag <MHz>\n", (long)ppb, g_stored ? "stored" : "not measured yet");
+	       "xtal [set <ppb> | clear], selftest, diag <MHz>; reports: scan json|jsonl|csv|summary|share, "
+	       "nr json|jsonl|csv|share\n",
+	       (long)ppb, g_stored ? "stored" : "not measured yet");
 	static const struct lab_shell shell = {build_stamp, no_sim, sim_none, sim_clear, run};
 	lab_shell_run(&shell);
 }

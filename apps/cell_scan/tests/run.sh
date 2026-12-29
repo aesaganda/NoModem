@@ -21,9 +21,10 @@ for t in candidates_test bands_test sib1_test policy_test report_test; do
 	if [ "$t" = policy_test ]; then src="$src $here/../main/scan_sched.c"; fi
 	if [ "$t" = sib1_test ]; then src="$src $here/../main/sib1.c"; fi
 	if [ "$t" = bands_test ]; then src="$src"; fi
-	if [ "$t" = report_test ]; then src="$src $here/../main/scan_report.c"; fi
+	if [ "$t" = report_test ]; then src="$src $here/../main/scan_report.c $here/../main/plmn_names.c"; fi
 	# shellcheck disable=SC2086
 	$cc -std=c11 -O2 -Wall -Wextra -Werror $san -I"$here/../main" -I"$repo/components/common/esp_sdr/include" \
+		-I"$repo/components/common/nr/include" \
 		$src -o "$out/$t" -lm
 	if [ "$t" = report_test ]; then
 		run "$out/$t" "$out"
@@ -98,6 +99,16 @@ for line, obj in zip(prefixed, lte):
     assert line.startswith("JSON ")
     assert json.loads(line[5:], parse_constant=reject_constant) == obj
 
+redacted_lte = load_lines("report_lte_redacted.jsonl")
+assert len(redacted_lte) == len(lte)
+for i, c in enumerate(redacted_lte):
+    check_finite(c, f"lte_redacted[{i}]")
+    assert c["redacted"] is True
+    for key in ("plmn", "tac", "cell_id"):
+        assert key not in c, (i, key)
+    if c["sib1"]:
+        assert "barred" in c, i
+
 nr = load_lines("report_nr.jsonl")
 assert len(nr) == 3, len(nr)
 for i, c in enumerate(nr):
@@ -105,9 +116,26 @@ for i, c in enumerate(nr):
     assert c["type"] == "nr"
 assert nr[0]["mib"] is True and nr[0]["sfn"] == 456 and nr[0]["ssb"] == 2
 assert nr[0]["sib1_present"] is True and nr[0]["kssb"] == 0
+assert nr[0]["sib1_state"] == "ok" and nr[0]["sib1_bytes"] == 48
+assert nr[0]["plmn"] == ["286-01", "310-260"] and nr[0]["tac"] == 1234 and nr[0]["nci"] == 56789
+assert nr[0]["operator"] == "Turkcell" and nr[0]["operator_reserved"] is False and nr[0]["reserved_other"] is False
 assert nr[1]["mib"] is False and "sfn" not in nr[1] and "kssb" not in nr[1]
+assert "sib1_state" not in nr[1] and "plmn" not in nr[1]
 assert nr[2]["kssb"] == 24 and nr[2]["sib1_present"] is False and nr[2]["sib1_scs"] == 30
+assert nr[2]["sib1_state"] == "unsupported"
+for key in ("sib1_bytes", "plmn", "tac", "nci", "operator", "operator_reserved", "reserved_other"):
+    assert key not in nr[2], key
 assert nr[2]["signal_db"] == 0.0 and nr[2]["snr_db"] == 0.0 and nr[2]["hz"] == 0.0
+
+nr_redacted = load_lines("report_nr_redacted.jsonl")
+assert len(nr_redacted) == len(nr)
+assert nr_redacted[0]["sib1_state"] == "ok" and nr_redacted[0]["sib1_bytes"] == 48
+assert nr_redacted[2]["sib1_state"] == "unsupported"
+for i, c in enumerate(nr_redacted):
+    check_finite(c, f"nr_redacted[{i}]")
+    assert c["redacted"] is True
+    for key in ("plmn", "tac", "nci", "operator", "operator_reserved", "reserved_other"):
+        assert key not in c, (i, key)
 
 summary = load_lines("report_summary.jsonl")
 assert len(summary) == 1
@@ -117,6 +145,11 @@ assert s["type"] == "summary" and s["points"] == 340 and s["cells"] == 12
 assert s["xtal_ppb"] == 1234 and s["stages"]["mib_ms"] == 90.0
 print("report JSONL validated with python3 json.loads")
 PY
+
+# Validate the same fixtures against the published JSON Schemas, including redacted records.
+python3 "$repo/scripts/validate_scan_schema.py" "$out/report_lte.jsonl" "$out/report_nr.jsonl" \
+	"$out/report_summary.jsonl"
+python3 "$repo/scripts/validate_scan_schema.py" "$out/report_lte_redacted.jsonl" "$out/report_nr_redacted.jsonl"
 
 # PSS/SSS search: the real dft_pruned.c on Linux GCC, a constant-table copy of it on compilers that reject the
 # header's __builtin_lround / .dram1 section.

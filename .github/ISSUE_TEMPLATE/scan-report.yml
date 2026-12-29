@@ -7,8 +7,10 @@ body:
       value: |
         🔒 **Privacy first.** A scan tells where you are: the cell identity (`cell`, `cell_id`), the area code
         (`TAC`, `tac`) and the operator (`PLMN`) together point to the towers near you. Replace them with `x`
-        (or delete the `details` column and the JSON lines) before you post. Frequencies, PCIs, width and signal
-        are fine to keep.
+        (or delete the `details` column and the JSON lines) before you post. Easier: run `scan share` on the board
+        (or `nr share` for 5G) and paste that table; it already hides PLMN, TAC, cell identity/NCI and the operator
+        name. Frequencies, PCIs, width, signal and SNR are fine to keep. Do not paste `scan json`/`scan jsonl`
+        output without redaction: those contain the full identities.
   - type: input
     id: version
     attributes:
@@ -30,7 +32,7 @@ body:
   - type: textarea
     id: scan
     attributes:
-      label: The scan table (tower identities hidden)
+      label: The scan table (`scan share` output, tower identities hidden)
       render: text
     validations:
       required: true
@@ -44,5 +46,5 @@ body:
     attributes:
       label: Privacy
       options:
-        - label: I removed the cell identities, area codes (TAC) and operators from what I pasted.
+        - label: I used `scan share`/`nr share`, or removed the cell identities, area codes (TAC) and operators from what I pasted.
           required: true

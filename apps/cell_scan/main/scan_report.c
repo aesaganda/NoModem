@@ -9,6 +9,8 @@
 #include <string.h>
 
 #include "bands.h"
+#include "nr_sib1_rx.h"
+#include "plmn_names.h"
 #include "scan.h"
 #include "scan_report.h"
 
@@ -151,7 +153,7 @@ static void csv_add(struct report_buf *b, bool *first, const char *s)
 	csv_field_buf(b, s);
 }
 
-static void format_details(const struct cell *c, char *details, size_t size)
+static void format_details(const struct cell *c, bool redact, char *details, size_t size)
 {
 	details[0] = 0;
 	if (c->layout == CS_TDD_EXT) {
@@ -162,11 +164,16 @@ static void format_details(const struct cell *c, char *details, size_t size)
 		snprintf(details, size, "no MIB (weak?)");
 	} else if (c->sib1) {
 		char p[96], tdd[40] = "";
-		format_plmns(c, p, sizeof(p));
 		if (c->si.tdd_config >= 0)
 			snprintf(tdd, sizeof(tdd), " TDD config %d/%d", c->si.tdd_config, c->si.tdd_ssp);
-		snprintf(details, size, "PLMN %s TAC %u cell %u%s%s", p, c->si.tac, c->si.cell_id,
-			 c->si.barred ? " barred" : "", tdd);
+		if (redact) {
+			snprintf(details, size, "PLMN hidden TAC hidden cell hidden%s%s", c->si.barred ? " barred" : "",
+				 tdd);
+		} else {
+			format_plmns(c, p, sizeof(p));
+			snprintf(details, size, "PLMN %s TAC %u cell %u%s%s", p, c->si.tac, c->si.cell_id,
+				 c->si.barred ? " barred" : "", tdd);
+		}
 	} else if (c->sib1_no_mem) {
 		snprintf(details, size, "details: SIB1 needs more memory (15/20 MHz cells need PSRAM)");
 	} else {
@@ -174,14 +181,15 @@ static void format_details(const struct cell *c, char *details, size_t size)
 	}
 }
 
-void scan_report_table(const struct cell *c, int n, scan_report_out out, void *ctx)
+void scan_report_table(const struct cell *c, int n, const struct scan_report_opts *opts, scan_report_out out, void *ctx)
 {
 	struct report_buf b = {.out = out, .ctx = ctx};
+	const bool redact = opts && opts->redact;
 	report_puts(&b, "\n   MHz   band  PCI  type  width   ports  signal (dB, relative)  SNR (dB)  details\n");
-	for (int i = 0; i < n; i++) {
+	for (int i = 0; c && i < n; i++) {
 		const struct cell *x = &c[i];
 		char details[256], width[24] = "-", ports[2] = "-", tmp[512];
-		format_details(x, details, sizeof(details));
+		format_details(x, redact, details, sizeof(details));
 		if (x->nprb) snprintf(width, sizeof(width), "%g MHz", x->nprb == 6 ? 1.4 : x->nprb / 5.0);
 		if (x->nprb) {
 			ports[0] = (char)('0' + x->ports);
@@ -197,10 +205,12 @@ void scan_report_table(const struct cell *c, int n, scan_report_out out, void *c
 	report_flush(&b);
 }
 
-void scan_report_json_lines(const struct cell *c, int n, bool prefix, scan_report_out out, void *ctx)
+void scan_report_json_lines(const struct cell *c, int n, bool prefix, const struct scan_report_opts *opts,
+			    scan_report_out out, void *ctx)
 {
 	struct report_buf b = {.out = out, .ctx = ctx};
-	for (int i = 0; i < n; i++) {
+	const bool redact = opts && opts->redact;
+	for (int i = 0; c && i < n; i++) {
 		const struct cell *x = &c[i];
 		char tmp[128];
 		if (prefix) report_puts(&b, "JSON ");
@@ -224,16 +234,20 @@ void scan_report_json_lines(const struct cell *c, int n, bool prefix, scan_repor
 			report_puts(&b, tmp);
 		}
 		if (x->sib1) {
-			report_puts(&b, ",\"plmn\":[");
-			for (int j = 0; j < x->si.nplmn && j < 6; j++) {
-				char plmn[32];
-				if (j) report_putc(&b, ',');
-				snprintf(plmn, sizeof(plmn), "%03d-%0*d", x->si.plmn[j].mcc, x->si.plmn[j].mnc_digits,
-					 x->si.plmn[j].mnc);
-				json_string(&b, plmn);
+			if (!redact) {
+				report_puts(&b, ",\"plmn\":[");
+				for (int j = 0; j < x->si.nplmn && j < 6; j++) {
+					char plmn[32];
+					if (j) report_putc(&b, ',');
+					snprintf(plmn, sizeof(plmn), "%03d-%0*d", x->si.plmn[j].mcc,
+						 x->si.plmn[j].mnc_digits, x->si.plmn[j].mnc);
+					json_string(&b, plmn);
+				}
+				report_putc(&b, ']');
+				snprintf(tmp, sizeof(tmp), ",\"tac\":%u,\"cell_id\":%u", x->si.tac, x->si.cell_id);
+				report_puts(&b, tmp);
 			}
-			snprintf(tmp, sizeof(tmp), "],\"tac\":%u,\"cell_id\":%u,\"barred\":%s", x->si.tac,
-				 x->si.cell_id, x->si.barred ? "true" : "false");
+			snprintf(tmp, sizeof(tmp), ",\"barred\":%s", x->si.barred ? "true" : "false");
 			report_puts(&b, tmp);
 			if (x->si.tdd_config >= 0) {
 				snprintf(tmp, sizeof(tmp), ",\"tdd_config\":%d,\"tdd_ssp\":%d,\"tdd_special\":%d",
@@ -241,15 +255,16 @@ void scan_report_json_lines(const struct cell *c, int n, bool prefix, scan_repor
 				report_puts(&b, tmp);
 			}
 		}
+		if (redact) report_puts(&b, ",\"redacted\":true");
 		report_puts(&b, "}\n");
 	}
 	report_flush(&b);
 }
 
-void scan_report_cells(const struct cell *c, int n, scan_report_out out, void *ctx)
+void scan_report_cells(const struct cell *c, int n, const struct scan_report_opts *opts, scan_report_out out, void *ctx)
 {
-	scan_report_table(c, n, out, ctx);
-	scan_report_json_lines(c, n, true, out, ctx);
+	scan_report_table(c, n, opts, out, ctx);
+	scan_report_json_lines(c, n, true, opts, out, ctx);
 }
 
 const char *scan_report_csv_header(void)
@@ -318,13 +333,51 @@ void scan_report_csv_rows(const struct cell *c, int n, scan_report_out out, void
 	report_flush(&b);
 }
 
-void nr_report_table(const struct nr_found *f, int n, scan_report_out out, void *ctx)
+static const struct nr_sib1_result *sib1_at(const struct nr_sib1_result *s, int i)
+{
+	return s ? &s[i] : NULL;
+}
+
+static const char *nr_sib1_state_name(enum nr_sib1_state s)
+{
+	switch (s) {
+	case NR_SIB1_OK: return "ok";
+	case NR_SIB1_UNSUPPORTED: return "unsupported";
+	case NR_SIB1_NOMEM: return "no_memory";
+	case NR_SIB1_FAILED: return "not_read";
+	default: return "not_tried";
+	}
+}
+
+/* The first listed PLMN with a built-in name (the broadcast PLMN is always printed next to it). */
+static const char *nr_sib1_operator(const struct nr_sib1 *s)
+{
+	for (int i = 0; i < s->nplmn; i++) {
+		const char *name = plmn_operator_name(s->plmns[i].mcc, s->plmns[i].mnc, s->plmns[i].mnc_digits);
+		if (name) return name;
+	}
+	return NULL;
+}
+
+static void nr_format_plmns(const struct nr_sib1 *s, char separator, char *out, size_t size)
+{
+	size_t at = 0;
+	out[0] = 0;
+	for (int i = 0; i < s->nplmn && at + 16 < size; i++)
+		at += (size_t)snprintf(out + at, size - at, "%s%03d%c%0*d", i ? " " : "", s->plmns[i].mcc, separator,
+				       s->plmns[i].mnc_digits, s->plmns[i].mnc);
+}
+
+void nr_report_table(const struct nr_found *f, const struct nr_sib1_result *sib1, int n,
+		     const struct scan_report_opts *opts, scan_report_out out, void *ctx)
 {
 	struct report_buf b = {.out = out, .ctx = ctx};
+	const bool redact = opts && opts->redact;
 	report_puts(&b, "\n    SSB MHz  band  PCI  SCS  beam  signal (dB, relative)  SNR (dB)  offset (Hz)  MIB\n");
-	for (int i = 0; i < n; i++) {
+	for (int i = 0; f && i < n; i++) {
 		const struct nr_found *x = &f[i];
 		const struct nr_cell *c = &x->c;
+		const struct nr_sib1_result *r = sib1_at(sib1, i);
 		char tmp[256];
 		const long frac = x->khz % 1000 < 0 ? -(long)(x->khz % 1000) : (long)(x->khz % 1000);
 		snprintf(tmp, sizeof(tmp), "%7ld.%03ld  %4d %4d  %3d  %4d  %21.1f  %8.1f  %11.0f  ",
@@ -336,10 +389,34 @@ void nr_report_table(const struct nr_found *f, int n, scan_report_out out, void 
 				 c->kssb > 23 ? "none" : c->scs == 30 ? "30 kHz" : "15 kHz", c->kssb, c->coreset0,
 				 c->ss0, c->barred ? ", barred" : "");
 			report_puts(&b, tmp);
+			if (r && r->state == NR_SIB1_OK) {
+				if (redact) {
+					report_puts(&b, ", PLMN hidden, TAC hidden, NCI hidden");
+				} else {
+					char plmn[128];
+					nr_format_plmns(&r->sib, '/', plmn, sizeof(plmn));
+					snprintf(tmp, sizeof(tmp), ", PLMN %s, TAC %u, NCI %llu", plmn,
+						 (unsigned)r->sib.tac, (unsigned long long)r->sib.nci);
+					report_puts(&b, tmp);
+					const char *op = nr_sib1_operator(&r->sib);
+					if (op) {
+						report_puts(&b, ", operator ");
+						report_puts(&b, op);
+					}
+					if (r->sib.reserved_other) report_puts(&b, ", reserved for other use");
+					if (r->sib.reserved) report_puts(&b, ", reserved for operator");
+				}
+			} else if (r && r->state == NR_SIB1_UNSUPPORTED) {
+				report_puts(&b, ", SIB1: not supported here");
+			} else if (r && r->state == NR_SIB1_NOMEM) {
+				report_puts(&b, ", SIB1: no memory");
+			} else if (r && r->state == NR_SIB1_FAILED) {
+				report_puts(&b, ", SIB1: not read");
+			}
 		} else {
 			report_puts(&b, "none (weak?)");
 		}
-		for (int j = 0; j < n; j++) { /* the capture at 16 MS/s folds a strong cell 48 MHz away onto a raster point */
+		for (int j = 0; f && j < n; j++) { /* the capture at 16 MS/s folds a strong cell 48 MHz away onto a raster point */
 			const int64_t d = (int64_t)f[j].khz - x->khz;
 			if ((d == 48000 || d == -48000) && f[j].c.pci == c->pci &&
 			    finite_or_zero(f[j].c.signal_db) > finite_or_zero(c->signal_db)) {
@@ -352,12 +429,15 @@ void nr_report_table(const struct nr_found *f, int n, scan_report_out out, void 
 	report_flush(&b);
 }
 
-void nr_report_json_lines(const struct nr_found *f, int n, bool prefix, scan_report_out out, void *ctx)
+void nr_report_json_lines(const struct nr_found *f, const struct nr_sib1_result *sib1, int n, bool prefix,
+			  const struct scan_report_opts *opts, scan_report_out out, void *ctx)
 {
 	struct report_buf b = {.out = out, .ctx = ctx};
-	for (int i = 0; i < n; i++) {
+	const bool redact = opts && opts->redact;
+	for (int i = 0; f && i < n; i++) {
 		const struct nr_found *x = &f[i];
 		const struct nr_cell *c = &x->c;
+		const struct nr_sib1_result *r = sib1_at(sib1, i);
 		char tmp[256];
 		const long frac = x->khz % 1000 < 0 ? -(long)(x->khz % 1000) : (long)(x->khz % 1000);
 		if (prefix) report_puts(&b, "JSON ");
@@ -374,33 +454,74 @@ void nr_report_json_lines(const struct nr_found *f, int n, bool prefix, scan_rep
 				 c->ssb, c->sfn, c->half, c->kssb, c->kssb <= 23 ? "true" : "false", c->scs, c->dmrs,
 				 c->coreset0, c->ss0, c->barred ? "true" : "false");
 			report_puts(&b, tmp);
+			if (r && r->state != NR_SIB1_NOT_TRIED) {
+				snprintf(tmp, sizeof(tmp), ",\"sib1_state\":\"%s\"", nr_sib1_state_name(r->state));
+				report_puts(&b, tmp);
+			}
+			if (r && r->state == NR_SIB1_OK) {
+				snprintf(tmp, sizeof(tmp), ",\"sib1_bytes\":%d", r->bytes);
+				report_puts(&b, tmp);
+				if (!redact) {
+					report_puts(&b, ",\"plmn\":[");
+					for (int j = 0; j < r->sib.nplmn; j++) {
+						char plmn[32];
+						if (j) report_putc(&b, ',');
+						snprintf(plmn, sizeof(plmn), "%03d-%0*d", r->sib.plmns[j].mcc,
+							 r->sib.plmns[j].mnc_digits, r->sib.plmns[j].mnc);
+						json_string(&b, plmn);
+					}
+					report_putc(&b, ']');
+					snprintf(tmp, sizeof(tmp),
+						 ",\"tac\":%u,\"nci\":%llu,\"operator_reserved\":%s,\"reserved_other\":%s",
+						 (unsigned)r->sib.tac, (unsigned long long)r->sib.nci,
+						 r->sib.reserved ? "true" : "false",
+						 r->sib.reserved_other ? "true" : "false");
+					report_puts(&b, tmp);
+					const char *op = nr_sib1_operator(&r->sib);
+					if (op) {
+						report_puts(&b, ",\"operator\":");
+						json_string(&b, op);
+					}
+				}
+			}
 		}
-		/* TODO(nr-sib1): when struct nr_cell carries decoded SIB1, emit plmn/tac/nci/operator here and
-		 * update docs/schema/nr-scan-v2.json. */
 		snprintf(tmp, sizeof(tmp), ",\"sss\":%.3f,\"signal_db\":%.1f,\"snr_db\":%.1f,\"offset_hz\":%.0f",
 			 finite_or_zero(c->sss), finite_or_zero(c->signal_db), finite_or_zero(c->snr_db),
 			 finite_or_zero(c->cfo_hz));
 		report_puts(&b, tmp);
 		snprintf(tmp, sizeof(tmp), ",\"xtal_ppb\":%ld,\"hz\":%.1f", (long)x->ppb, finite_or_zero(x->hz));
 		report_puts(&b, tmp);
+		if (redact) report_puts(&b, ",\"redacted\":true");
 		report_puts(&b, "}\n");
 	}
 	report_flush(&b);
 }
 
+void nr_report_cells(const struct nr_found *f, const struct nr_sib1_result *sib1, int n,
+		     const struct scan_report_opts *opts, scan_report_out out, void *ctx)
+{
+	nr_report_table(f, sib1, n, opts, out, ctx);
+	nr_report_json_lines(f, sib1, n, true, opts, out, ctx);
+}
+
 const char *nr_report_csv_header(void)
 {
 	return "type,mhz,band,u,scs_khz,pci,mib,ssb,sfn,half,kssb,sib1_present,sib1_scs,dmrs,coreset0,ss0,"
-	       "barred,sss,signal_db,snr_db,offset_hz,xtal_ppb,hz\r\n";
+	       "barred,sib1_state,sib1_bytes,plmn,tac,nci,operator,operator_reserved,reserved_other,"
+	       "sss,signal_db,snr_db,offset_hz,xtal_ppb,hz\r\n";
 }
 
-void nr_report_csv_rows(const struct nr_found *f, int n, scan_report_out out, void *ctx)
+void nr_report_csv_rows(const struct nr_found *f, const struct nr_sib1_result *sib1, int n, scan_report_out out,
+			void *ctx)
 {
 	struct report_buf b = {.out = out, .ctx = ctx};
-	for (int i = 0; i < n; i++) {
+	for (int i = 0; f && i < n; i++) {
 		const struct nr_found *x = &f[i];
 		const struct nr_cell *c = &x->c;
-		char tmp[128];
+		const struct nr_sib1_result *r = sib1_at(sib1, i);
+		const bool tried = c->mib && r && r->state != NR_SIB1_NOT_TRIED;
+		const bool ok = c->mib && r && r->state == NR_SIB1_OK;
+		char tmp[128], plmn[160];
 		bool first = true;
 		const long frac = x->khz % 1000 < 0 ? -(long)(x->khz % 1000) : (long)(x->khz % 1000);
 		csv_add(&b, &first, "nr");
@@ -442,6 +563,25 @@ void nr_report_csv_rows(const struct nr_found *f, int n, scan_report_out out, vo
 		else tmp[0] = 0;
 		csv_add(&b, &first, tmp);
 		if (c->mib) csv_add(&b, &first, c->barred ? "true" : "false");
+		else csv_add(&b, &first, "");
+		if (tried) csv_add(&b, &first, nr_sib1_state_name(r->state));
+		else csv_add(&b, &first, "");
+		if (ok) snprintf(tmp, sizeof(tmp), "%d", r->bytes);
+		else tmp[0] = 0;
+		csv_add(&b, &first, tmp);
+		if (ok) nr_format_plmns(&r->sib, '-', plmn, sizeof(plmn));
+		else plmn[0] = 0;
+		csv_add(&b, &first, plmn);
+		if (ok) snprintf(tmp, sizeof(tmp), "%u", (unsigned)r->sib.tac);
+		else tmp[0] = 0;
+		csv_add(&b, &first, tmp);
+		if (ok) snprintf(tmp, sizeof(tmp), "%llu", (unsigned long long)r->sib.nci);
+		else tmp[0] = 0;
+		csv_add(&b, &first, tmp);
+		csv_add(&b, &first, ok ? nr_sib1_operator(&r->sib) : NULL);
+		if (ok) csv_add(&b, &first, r->sib.reserved ? "true" : "false");
+		else csv_add(&b, &first, "");
+		if (ok) csv_add(&b, &first, r->sib.reserved_other ? "true" : "false");
 		else csv_add(&b, &first, "");
 		snprintf(tmp, sizeof(tmp), "%.3f", finite_or_zero(c->sss));
 		csv_add(&b, &first, tmp);

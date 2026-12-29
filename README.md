@@ -137,7 +137,8 @@ lte> scan 1
 **No cells?** Go near a window and try `scan 3`, `scan 7` or `scan` for all bands. `selftest` tells you if the board is fine, `nr` looks
 for 5G cells, `lock 2140.0` is a live signal meter. [All commands](docs/getting-started.md#with-just-a-board-the-cell-scanner)
 
-> **Privacy:** a scan tells where you are. Hide the cell identity and area code before you post one.
+> **Privacy:** a scan tells where you are. `scan share` (or `nr share`) prints a copy with the cell identity, area
+> code and operator hidden; `scripts/scan_report.py` redacts, summarises and compares saved logs.
 
 ## Connect to a real network (lab)
 
@@ -240,7 +241,7 @@ experiments.
 
 ## Docs and licence
 
-[Getting started](docs/getting-started.md) · [How it works](docs/how-it-works.md) · [Sockets over LTE](docs/sockets.md) · [Roadmap](docs/roadmap.md)
+[Getting started](docs/getting-started.md) · [Scan report tool](docs/scan-report.md) · [How it works](docs/how-it-works.md) · [Sockets over LTE](docs/sockets.md) · [Roadmap](docs/roadmap.md)
 
 **GNU AGPL-3.0** ([LICENSE](LICENSE)): use it, change it, share it; keep the credits, and publish the source of anything you
 build on it, even when it is only used over a network. Built on [srsRAN 4G](https://github.com/srsran/srsRAN_4G),

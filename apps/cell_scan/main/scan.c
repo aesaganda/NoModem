@@ -54,6 +54,12 @@ int scan_init(float *mem)
 }
 
 int scan_diag;
+static struct scan_stats g_last_stats;
+
+const struct scan_stats *scan_last_stats(void)
+{
+	return &g_last_stats;
+}
 
 int scan_tune(int32_t khz)
 {
@@ -609,8 +615,11 @@ int scan_run(const int32_t (*ranges)[2], int nranges, int step, int shifts, stru
 		}
 	}
 	qsort(out, (size_t)n, sizeof(*out), by_khz);
+	const double seconds = (double)(esp_timer_get_time() - t) / 1e6;
+	g_last_stats = (struct scan_stats){.points = points, .skipped = skipped, .unreachable = unreachable,
+					   .uncaptured = uncaptured, .cells = n, .seconds = seconds};
 	P("scan: %d points (%d not tunable, %d inside a found cell's band), %d cells, %.0f s\n", points, unreachable,
-	  skipped, n, (double)(esp_timer_get_time() - t) / 1e6);
+	  skipped, n, seconds);
 	if (uncaptured) P("scan: %d points not searched: the radio returned no capture there\n", uncaptured);
 	return n;
 }
@@ -690,7 +699,7 @@ static void console_out(void *ctx, const char *s)
 
 void scan_print(const struct cell *c, int n)
 {
-	scan_report_cells(c, n, console_out, NULL);
+	scan_report_cells(c, n, NULL, console_out, NULL);
 }
 
 void scan_selftest(void)

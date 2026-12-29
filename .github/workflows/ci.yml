@@ -54,6 +54,10 @@ jobs:
         run: |
           apps/cell_scan/tests/run.sh
           SAN=1 apps/cell_scan/tests/run.sh
+      - name: "cell_scan reports: schema validator and host scan report tool"
+        run: |
+          python3 scripts/tests/test_validate_scan_schema.py
+          python3 scripts/tests/test_scan_report.py
       - name: "lte_phy: any-cell PDCCH REG tables vs srsRAN (cell_regs)"
         run: |
           mkdir -p "$RUNNER_TEMP/sdk" && : > "$RUNNER_TEMP/sdk/sdkconfig.h"
